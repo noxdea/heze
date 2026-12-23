@@ -24,6 +24,49 @@ RSpec.describe Heze do
     expect(text).to include("• one", "│ quote", "c | d")
   end
 
+  it "maps entities, typography, task markers, and HTML to readable text" do
+    document = Heze::Markdown.parse("It's a \"quote\" &amp; more -- yes...\n\n- [x] done\n- [ ] todo\n\na<br>b<!-- hidden --><img alt=\"pic\" src=\"x\">\n")
+    paragraph, list, html = document.children.reject { |node| node.type == :blank }
+    expect(paragraph.text).to eq("It’s a “quote” & more – yes…")
+    expect(list.text).to eq("• [x] done\n• [ ] todo")
+    expect(html.text).to eq("a\nb[image: pic]")
+  end
+
+  it "keeps nested list indentation and ordered list numbers" do
+    document = Heze::Markdown.parse("3. a\n4. b\n   - c\n\n> one\n> two\n")
+    list, quote = document.children.reject { |node| node.type == :blank }
+    expect(list.text).to eq("3. a\n4. b\n   • c")
+    expect(quote.text).to eq("│ one\n│ two")
+  end
+
+  it "maps deeply nested lists without repeating the work at each level" do
+    calls = 0
+    allow(Heze::Node).to receive(:new).and_wrap_original { |original, **options| calls += 1; original.call(**options) }
+    Heze::Markdown.parse(12.times.map { |depth| "#{"  " * depth}- item\n" }.join)
+    expect(calls).to be < 100
+  end
+
+  def preview(source, base_path: nil)
+    renderer = Heze::Renderer.new(width: 320, height: 240)
+    document = Heze::Markdown.parse(source)
+    app = Zaniah::App.new
+    window = app.open_window(backend: :headless, width: 320, height: 240)
+    app.global(:theme, Zaniah::Theme.dark)
+    node = document.children.first
+    element = renderer.send(:render_node, node, base_path: base_path)
+    window.draw { element }
+    window.tick
+    element
+  ensure
+    window&.close
+  end
+
+  def wait_until
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+    sleep 0.05 until yield || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    expect(yield).to be_truthy
+  end
+
   it "rejects unsupported SVG features" do
     path = Tempfile.new(["icon", ".svg"])
     path.write('<svg><filter id="blur"/></svg>')

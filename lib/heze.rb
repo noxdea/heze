@@ -55,6 +55,7 @@ module Heze
   end
 
   module Markdown
+    TYPOGRAPHY = {laquo_space: "« ", raquo_space: " »"}.freeze
     module_function
 
     def parse(text)
@@ -67,31 +68,55 @@ module Heze
 
     def map(node)
       children = node.children.map { |child| map(child) }
-      text = case node.type
-      when :text, :codeblock, :codespan then node.value.to_s
-      when :a then "#{inline_text(node)} (#{node.attr["href"]})"
-      when :img then "[image: #{node.attr["alt"] || node.attr["src"]}]"
-      when :header then "#{"#" * node.options.fetch(:level, 1)} #{inline_text(node)}"
-      when :ul then node.children.map { |child| "• #{inline_text(child)}" }.join("\n")
-      when :ol then node.children.map.with_index { |child, index| "#{index + 1}. #{inline_text(child)}" }.join("\n")
-      when :blockquote then node.children.map { |child| "│ #{inline_text(child)}" }.join("\n")
-      when :table
-        node.children.flat_map { |section| section.children }.map { |row| row.children.map { |cell| inline_text(cell) }.join(" | ") }.join("\n")
-      when :hr then "---"
-      when :blank then ""
-      when :li, :p, :td, :th then inline_text(node)
-      else inline_text(node)
-      end
       attributes = node.attr.dup
       attributes["language"] = node.options[:lang] if node.type == :codeblock && node.options[:lang]
-      Node.new(type: node.type, text: text, children: children, attributes: attributes)
+      attributes["level"] = node.options[:level] if node.type == :header
+      Node.new(type: node.type, text: text(node, children), children: children, attributes: attributes)
     end
 
-    def inline_text(node)
-      return node.value.to_s if node.children.empty? && node.respond_to?(:value)
-      node.children.map { |child| map(child).text.to_s }.join
+    # Reads the already mapped children, so nesting depth does not multiply the work.
+    def text(node, children)
+      case node.type
+      when :smart_quote, :typographic_sym then TYPOGRAPHY.fetch(node.value) { Kramdown::Utils::Entities.entity(node.value.to_s).char }
+      when :entity then node.value.char
+      when :a then "#{flow(node, children)} (#{node.attr["href"]})"
+      when :img then image_text(node)
+      when :header then "#{"#" * node.options.fetch(:level, 1)} #{flow(node, children)}"
+      when :ul then children.map { |item| prefix("• ", item.text) }.join("\n")
+      when :ol
+        first = node.options[:first_list_marker].to_i
+        children.map.with_index(first.zero? ? 1 : first) { |item, number| prefix("#{number}. ", item.text) }.join("\n")
+      when :blockquote then prefix("│ ", flow(node, children), "│ ")
+      when :table then children.flat_map(&:children).map { |row| row.children.map(&:text).join(" | ") }.join("\n")
+      when :hr then "---"
+      when :footnote then "[^#{node.options[:name]}]"
+      when :blank, :br, :comment, :xml_comment, :xml_pi then ""
+      when :html_element then html_text(node, children)
+      else node.children.empty? ? node.value.to_s : flow(node, children)
+      end
     end
-    private_class_method :inline_text
+
+    def html_text(node, children)
+      case node.value
+      when "input" then node.attr["type"] == "checkbox" ? (node.attr.key?("checked") ? "[x] " : "[ ] ") : ""
+      when "img" then image_text(node)
+      when "br" then "\n"
+      when "script", "style" then ""
+      else flow(node, children)
+      end
+    end
+
+    def flow(node, children)
+      return children.map(&:text).join unless node.children.any?(&:block?)
+      children.map { |child| child.text.chomp }.reject { |value| value.strip.empty? }.join("\n")
+    end
+
+    def image_text(node) = "[image: #{node.attr["alt"] || node.attr["src"]}]"
+
+    def prefix(marker, value, continuation = " " * marker.length)
+      value.lines(chomp: true).map.with_index { |line, index| "#{index.zero? ? marker : continuation}#{line}" }.join("\n")
+    end
+    private_class_method :text, :html_text, :flow, :image_text, :prefix
   end
 
   module Highlight
