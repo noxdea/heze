@@ -181,15 +181,13 @@ module Heze
       @font = Zaniah::TextSystem::FontDB.new(paths: []).find(family: theme.typography.font_sans)
       @font_db = Zaniah::TextSystem::FontDB.new
       @text_system = Zaniah::TextSystem::Renderer.new(font: @font, font_db: @font_db)
-    rescue StandardError
-      @font_db = @font = @text_system = nil
     end
 
     def render(document, base_path: nil)
       app = Zaniah::App.new
       window = app.open_window(backend: :headless, width: @width, height: @height)
       app.global(:theme, @theme)
-      window.text_system = @text_system if @text_system
+      window.text_system = @text_system
       window.draw { element(document, base_path: base_path).first }
       window.tick
       device = window.device
@@ -203,7 +201,7 @@ module Heze
       app = Zaniah::App.new
       window = app.open_window(backend: selected, width: @width, height: @height, title: title)
       app.global(:theme, @theme)
-      window.text_system = @text_system if @text_system
+      window.text_system = @text_system
       current = document
       error = nil
       current_path = selected_path

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Accept the SVG features that the installed Zaniah supports, including gradients and masks, and report invalid references when the file is opened.
+- Report a font loading failure instead of drawing a preview without text.
 - Reload SVG files in the native preview and under `--watch`.
 - Draw local images that stand alone in a paragraph.
 - Render Markdown tables instead of a preview error.

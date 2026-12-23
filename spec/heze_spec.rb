@@ -167,6 +167,11 @@ RSpec.describe Heze do
     FileUtils.remove_entry(dir) if dir
   end
 
+  it "reports a font failure instead of drawing a preview without text" do
+    allow(Zaniah::TextSystem::FontDB).to receive(:new).and_raise(Zaniah::Error, "no fonts")
+    expect { Heze::Renderer.new }.to raise_error(Zaniah::Error, "no fonts")
+  end
+
   it "tolerates a deleted watched file" do
     dir = Dir.mktmpdir("heze-watch")
     path = File.join(dir, "doc.md")
