@@ -1,8 +1,6 @@
 # frozen_string_literal: true
 
 require "optparse"
-require "pathname"
-require "antares"
 require "kramdown"
 require "kramdown-parser-gfm"
 require "zaniah"
