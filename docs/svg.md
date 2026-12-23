@@ -35,18 +35,19 @@ Heze uses Zaniah's static SVG renderer rather than a browser. The supported subs
 - Paths, rectangles, circles, ellipses, lines, polylines, and polygons.
 - Groups, transforms, fills, strokes, opacity, and a root `viewBox`.
 - Local definitions and `use` references such as `href="#shape"`, plus clipping paths.
+- With Zaniah 0.9 or later, `<linearGradient>` and `<radialGradient>` paints, `<mask>`, and dashed strokes.
 
 Use numeric or pixel geometry and simple presentation attributes. Stylesheets and browser-specific behavior are outside this workflow.
 
 ## Rejected features and limits
 
-Heze rejects `<filter>`, `<mask>`, `<text>`, `<linearGradient>`, and `<radialGradient>` before creating a preview. The Zaniah 0.6 renderer also rejects unsupported elements such as scripts, animation, embedded images, and `foreignObject`, along with filter, mask, dashed-stroke, and marker attributes.
+Heze reports an error for a file with elements that Zaniah does not support, such as `<filter>`, `<text>`, `<style>`, scripts, animation, embedded images, and `foreignObject`, along with filter and marker attributes. Before version 0.9, Zaniah also rejects gradients, masks, and dashed strokes.
 
-Nested SVG viewports and external `use` references are unsupported. Text should be converted to paths, and gradient artwork should use solid fills before opening it in Heze.
+Nested SVG viewports and external `use` references are unsupported. Convert text to paths before opening the file in Heze.
 
 Zaniah limits source files to 2 MiB, tree depth to 64, element count to 10,000, and an individual SVG raster to 1,048,576 pixels. Large artwork or a high display scale can exceed the raster limit even when the source is small.
 
-For `unsupported SVG feature` or `unsupported SVG element`, simplify the source and retry with the minimal icon above. A PNG export follows the same SVG restrictions.
+For `unsupported SVG element`, simplify the source and retry with the minimal icon above. A PNG export follows the same SVG restrictions.
 
 ## Render an SVG from Ruby
 

@@ -139,9 +139,8 @@ module Heze
     module_function
 
     def parse(path)
-      source = File.binread(path)
-      raise Error, "unsupported SVG feature: #{Regexp.last_match(1)}" if source.match(/<(filter|mask|text|linearGradient|radialGradient)\b/i)
-      Zaniah::SVG.open(path)
+      # Zaniah resolves paints, clips, and masks while drawing, so draw once to report them here.
+      Zaniah::SVG.open(path).tap { |svg| svg.texture(width: 1, height: 1) }
     rescue ArgumentError => error
       raise Error, error.message
     rescue Errno::ENOENT

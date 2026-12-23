@@ -140,13 +140,31 @@ RSpec.describe Heze do
     FileUtils.remove_entry(dir) if dir
   end
 
-  it "rejects unsupported SVG features" do
-    path = Tempfile.new(["icon", ".svg"])
-    path.write('<svg><filter id="blur"/></svg>')
-    path.close
-    expect { Heze::SVG.parse(path.path) }.to raise_error(Heze::Error, /unsupported SVG/)
+  it "rejects unsupported SVG features, including those found while drawing" do
+    dir = Dir.mktmpdir("heze-svg")
+    path = File.join(dir, "icon.svg")
+    ['<filter id="blur"/>', "<text>a</text>", '<rect width="8" height="8" fill="url(#none)"/>'].each do |body|
+      File.write(path, %(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">#{body}</svg>))
+      expect { Heze::SVG.parse(path) }.to raise_error(Heze::Error, /SVG/)
+    end
   ensure
-    path&.unlink
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "draws the SVG gradients that Zaniah supports" do
+    skip "this Zaniah has no SVG gradients" unless Zaniah::SVG::ELEMENTS.include?("linearGradient")
+    dir = Dir.mktmpdir("heze-svg")
+    path = File.join(dir, "icon.svg")
+    File.write(path, <<~SVG)
+      <svg xmlns="http://www.w3.org/2000/svg" width="32" height="8">
+        <defs><linearGradient id="g"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+        <rect width="32" height="8" fill="url(#g)"/>
+      </svg>
+    SVG
+    png = Heze::Renderer.new(width: 96, height: 72).render(Heze::SVG.parse(path))
+    expect(Zaniah::PNG.decode(png).last.unpack("N*").uniq.length).to be > 16
+  ensure
+    FileUtils.remove_entry(dir) if dir
   end
 
   it "tolerates a deleted watched file" do
