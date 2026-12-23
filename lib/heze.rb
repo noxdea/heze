@@ -171,10 +171,14 @@ module Heze
   end
 
   class Renderer
+    IMAGE_CACHE_LIMIT = 32
+
     def initialize(theme: Zaniah::Theme.dark, width: 900, height: 1000)
-      @theme, @width, @height = theme, width, height
-      @font_db = Zaniah::TextSystem::FontDB.new(paths: [])
-      @font = @font_db.find(family: theme.typography.font_sans)
+      @theme, @width, @height, @images = theme, width, height, {}.compare_by_identity
+      # The bundled font keeps Latin text identical across machines; installed fonts
+      # only supply the characters it lacks.
+      @font = Zaniah::TextSystem::FontDB.new(paths: []).find(family: theme.typography.font_sans)
+      @font_db = Zaniah::TextSystem::FontDB.new
       @text_system = Zaniah::TextSystem::Renderer.new(font: @font, font_db: @font_db)
     rescue StandardError
       @font_db = @font = @text_system = nil
@@ -279,16 +283,16 @@ module Heze
         Zaniah::Div.new.flex_row.gap(10).border(1).border_color(@theme.colors.accent).p(12)
           .child(Zaniah::UI::Label.new(node.text.to_s, wrap: :word))
       when :table
-        rows = node.text.to_s.lines.map { |line| line.chomp.split(" | ") }
-        columns = rows.first.to_a.each_index.map { |index| {key: index, label: "", width: 160, sortable: false, resizable: false} }
-        Zaniah::UI::Table.new(rows.map { |row| row.each_with_index.to_h }, columns: columns, height: [rows.length * 32 + 40, 120].max,
-          selection: :none)
+        header, *rows = node.children.flat_map(&:children).map { |row| row.children.map { |cell| cell.text.strip } }
+        width = [@width / header.length, 160].max
+        columns = header.map.with_index { |label, index| {key: :"column#{index}", label: label, width: width, sortable: false, resizable: false} }
+        Zaniah::UI::Table.new(rows.map { |row| row.each_with_index.to_h { |cell, index| [:"column#{index}", cell] } }, columns: columns,
+          height: rows.length * 32 + 40, selection: :none)
       when :hr
         Zaniah::UI::Divider.new
-      when :img
-        path = node.attributes["src"].to_s
-        path = File.expand_path(path, base_path) if base_path && !Pathname.new(path).absolute?
-        File.file?(path) ? Zaniah::Image.new(path) : Zaniah::UI::EmptyState.new("Image unavailable", message: path)
+      when :p
+        images = paragraph_images(node, base_path) or return Zaniah::UI::Label.new(node.text.to_s, wrap: :word)
+        Zaniah::Div.new.flex_col.gap(8).children(images)
       else
         Zaniah::UI::Label.new(node.text.to_s, wrap: :word)
       end
@@ -296,13 +300,32 @@ module Heze
       Zaniah::UI::EmptyState.new("Preview error", message: error.message)
     end
 
+    def paragraph_images(node, base_path)
+      images = node.children.reject { |child| child.text.to_s.strip.empty? }
+      return if images.empty? || images.any? { |child| child.type != :img }
+      paths = images.map { |image| File.expand_path(image.attributes["src"].to_s, base_path || Dir.pwd) }
+      return unless paths.all? { |path| File.file?(path) }
+      images.zip(paths).map { |image, path| cached_image(image, path) }
+    end
+
+    # The native preview rebuilds visible rows every frame, and decoding is slow.
+    def cached_image(node, path)
+      @images.clear if @images.length >= IMAGE_CACHE_LIMIT
+      @images[node] ||= Zaniah::Image.new(path).then do |image|
+        next image unless image.respond_to?(:texture)
+        width, height = image.texture.width, image.texture.height
+        scale = [@width.to_f / width, 1].min
+        image.style(width: width * scale, height: height * scale)
+      end
+    end
+
     def syntax_color(token)
       shortname = token.respond_to?(:shortname) ? token.shortname.to_s : ""
       case shortname
-      when /k|c/ then @theme.colors.text_muted
-      when /nb|nc|nf|n/ then @theme.colors.accent
-      when /s|dl/ then @theme.colors.success
-      when /m|mi|mf/ then @theme.colors.warning
+      when /\A[kc]/ then @theme.colors.text_muted
+      when /\An/ then @theme.colors.accent
+      when /\A(?:s|dl)/ then @theme.colors.success
+      when /\Am/ then @theme.colors.warning
       else @theme.colors.text
       end
     end

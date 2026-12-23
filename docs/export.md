@@ -23,7 +23,7 @@ Use positive integer dimensions. The output is a fixed viewport, not a paginated
 
 An existing output file is overwritten. Create the destination directory before exporting there. When the input is a directory, Heze exports its first sorted Markdown file without the browser sidebar; pass a specific file to choose another document.
 
-The renderer produces repeatable bytes for the same input, dimensions, theme, and rendering environment. Fonts and installed dependency versions can affect results across machines.
+The renderer produces repeatable bytes for the same input, dimensions, theme, and rendering environment. Latin text uses a bundled font. Characters it lacks, such as Japanese, come from an installed font, so they and installed dependency versions can affect results across machines.
 
 ## Refresh an export on save
 

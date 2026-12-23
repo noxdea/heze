@@ -79,8 +79,9 @@ Heze parses GitHub Flavored Markdown and renders a simplified document view:
 - Headings retain their `#` markers; ordered and unordered lists become text with numbers or bullets.
 - Quotes receive a border, and fenced code blocks use syntax highlighting when a lexer is available.
 - Inline emphasis and code are flattened to text. Links show their label followed by the URL rather than acting as browser links.
-- Markdown images inside paragraphs appear as text such as `[image: diagram]`. Heze does not fetch remote images.
-- Tables are parsed, but the current table renderer can show a **Preview error** placeholder. Do not rely on table layout for an export.
+- A paragraph that contains only local PNG, JPEG, or GIF images draws them, scaled down to the viewport width. Other images appear as text such as `[image: diagram]`. Heze does not fetch remote images.
+- Tables have equal-width columns, and long cell text is clipped.
+- HTML elements contribute their text. Comments, scripts, and styles are left out.
 
 The preview does not apply a web page's HTML or CSS styling. It displays at most the first 50,000 top-level document nodes.
 

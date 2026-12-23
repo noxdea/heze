@@ -61,6 +61,31 @@ RSpec.describe Heze do
     window&.close
   end
 
+  it "sizes headings by level" do
+    heights = ["# a", "## a", "### a", "#### a"].map do |source|
+      Zaniah::PNG.decode(Heze::Renderer.new(width: 80, height: 60).render(Heze::Markdown.parse(source)))
+        .last.unpack("L*").each_slice(80).count { |row| row.uniq.length > 1 }
+    end
+    expect(heights).to eq(heights.sort.reverse)
+    expect(heights.uniq.length).to be > 1
+  end
+
+  it "renders tables, including cells that contain the text separator" do
+    table = preview("| Name | Value |\n|---|---|\n| a \\| b | 1 |\n")
+    expect(table).to be_a(Zaniah::UI::Table)
+    expect(table.tui_cells).to eq("Name | Value\na | b | 1")
+  end
+
+  it "draws local images and keeps the text of images it cannot open" do
+    dir = Dir.mktmpdir("heze-images")
+    File.binwrite(File.join(dir, "dot.png"), Zaniah::PNG.encode(2, 1, "\xff\x00\x00\xff".b * 2))
+    png = Heze::Renderer.new(width: 80, height: 60).render(Heze::Markdown.parse("![dot](dot.png)"), base_path: dir)
+    expect(Zaniah::PNG.decode(png).last.unpack("N*").count(0xff0000ff)).to eq(2)
+    expect(preview("![dot](missing.png)", base_path: dir).text).to eq("[image: dot]")
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   def wait_until
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
     sleep 0.05 until yield || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
