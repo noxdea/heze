@@ -172,6 +172,25 @@ RSpec.describe Heze do
     expect { Heze::Renderer.new }.to raise_error(Zaniah::Error, "no fonts")
   end
 
+  it "keeps inline styles beside the readable text" do
+    paragraph = Heze::Markdown.parse("a **b *c*** `d` ~~e~~ [f](g) <https://h.example>\n").children.first
+    expect(paragraph.text).to eq("a b c d e f (g) https://h.example")
+    expect(paragraph.runs.reject { |text, _| text == " " }).to eq([
+      ["a ", {}], ["b ", {bold: true}], ["c", {bold: true, italic: true}], ["d", {code: true}],
+      ["e", {strikethrough: true}], ["f", {link: true}], [" (g)", {note: true}], ["https://h.example", {link: true}]
+    ])
+    list = Heze::Markdown.parse("- **a**\n  - `b`\n").children.first
+    expect(list.runs.select { |_, style| style.any? }).to eq([["a", {bold: true}], ["b", {code: true}]])
+  end
+
+  it "draws inline code and links in their own colors" do
+    skip "this Zaniah cannot wrap styled text" unless Zaniah::UI::RichText.const_defined?(:STYLE_KEYS)
+    colors = ->(source) { Zaniah::PNG.decode(Heze::Renderer.new(width: 160, height: 60).render(Heze::Markdown.parse(source))).last.unpack("N*").uniq }
+    plain = colors.call("code")
+    expect(colors.call("`code`") - plain).not_to be_empty
+    expect(colors.call("[code](x)") - plain).not_to be_empty
+  end
+
   it "exports the whole document at the height it needs" do
     renderer = Heze::Renderer.new(width: 200, height: 60)
     size = ->(source, **options) { Zaniah::PNG.decode(renderer.render(Heze::Markdown.parse(source), **options)).first(2) }

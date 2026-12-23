@@ -76,7 +76,8 @@ Heze parses GitHub Flavored Markdown and renders a simplified document view:
 
 - Headings retain their `#` markers; ordered and unordered lists become text with numbers or bullets.
 - Quotes receive a border, and fenced code blocks use syntax highlighting when a lexer is available.
-- Inline emphasis and code are flattened to text. Links show their label followed by the URL rather than acting as browser links.
+- Bold and italic text uses an installed face of the theme font, or a color when there is none. Inline code has its own color, and strikethrough text is dimmed. Lines under links and through strikethrough text need a newer Zaniah such as 0.12, and Zaniah 0.6 shows inline text plain.
+- Links show their label followed by the URL rather than acting as browser links.
 - A paragraph that contains only local PNG, JPEG, or GIF images draws them, scaled down to the viewport width. Other images appear as text such as `[image: diagram]`. Heze does not fetch remote images.
 - Tables have equal-width columns, and long cell text is clipped.
 - HTML elements contribute their text. Comments, scripts, and styles are left out.

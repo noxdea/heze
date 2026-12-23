@@ -18,7 +18,10 @@ require_relative "heze/version"
 
 module Heze
   class Error < StandardError; end
-  Node = Data.define(:type, :text, :children, :attributes)
+  # runs splits the text into [text, style] pairs, whose styles are bold, italic, code, strikethrough, link, and note.
+  Node = Data.define(:type, :text, :children, :attributes, :runs) do
+    def initialize(text:, runs: [[text.to_s, {}]], **) = super
+  end
 
   module Source
     module_function
@@ -69,52 +72,83 @@ module Heze
       attributes = node.attr.dup
       attributes["language"] = node.options[:lang] if node.type == :codeblock && node.options[:lang]
       attributes["level"] = node.options[:level] if node.type == :header
-      Node.new(type: node.type, text: text(node, children), children: children, attributes: attributes)
+      runs = runs(node, children)
+      Node.new(type: node.type, text: runs.map(&:first).join, children: children, attributes: attributes, runs: runs)
     end
 
     # Reads the already mapped children, so nesting depth does not multiply the work.
-    def text(node, children)
+    def runs(node, children)
       case node.type
-      when :smart_quote, :typographic_sym then TYPOGRAPHY.fetch(node.value) { Kramdown::Utils::Entities.entity(node.value.to_s).char }
-      when :entity then node.value.char
-      when :a then "#{flow(node, children)} (#{node.attr["href"]})"
-      when :img then image_text(node)
-      when :header then "#{"#" * node.options.fetch(:level, 1)} #{flow(node, children)}"
-      when :ul then children.map { |item| prefix("• ", item.text) }.join("\n")
+      when :smart_quote, :typographic_sym then plain(TYPOGRAPHY.fetch(node.value) { Kramdown::Utils::Entities.entity(node.value.to_s).char })
+      when :entity then plain(node.value.char)
+      when :strong then styled(node, children, bold: true)
+      when :em then styled(node, children, italic: true)
+      when :codespan, :codeblock then [[node.value.to_s, {code: true}]]
+      when :a then link(node, children)
+      when :img then plain(image_text(node))
+      when :header then plain("#{"#" * node.options.fetch(:level, 1)} ") + flow(node, children)
+      when :ul then join(children.map { |item| prefix("• ", item.runs) })
       when :ol
         first = node.options[:first_list_marker].to_i
-        children.map.with_index(first.zero? ? 1 : first) { |item, number| prefix("#{number}. ", item.text) }.join("\n")
+        join(children.map.with_index(first.zero? ? 1 : first) { |item, number| prefix("#{number}. ", item.runs) })
       when :blockquote then prefix("│ ", flow(node, children), "│ ")
-      when :table then children.flat_map(&:children).map { |row| row.children.map(&:text).join(" | ") }.join("\n")
-      when :hr then "---"
-      when :footnote then "[^#{node.options[:name]}]"
-      when :blank, :br, :comment, :xml_comment, :xml_pi then ""
-      when :html_element then html_text(node, children)
-      else node.children.empty? ? node.value.to_s : flow(node, children)
+      when :table then join(children.flat_map(&:children).map { |row| join(row.children.map(&:runs), " | ") })
+      when :hr then plain("---")
+      when :footnote then plain("[^#{node.options[:name]}]")
+      when :blank, :br, :comment, :xml_comment, :xml_pi then []
+      when :html_element then html_runs(node, children)
+      else node.children.empty? ? plain(node.value.to_s) : flow(node, children)
       end
     end
 
-    def html_text(node, children)
+    def html_runs(node, children)
       case node.value
-      when "input" then node.attr["type"] == "checkbox" ? (node.attr.key?("checked") ? "[x] " : "[ ] ") : ""
-      when "img" then image_text(node)
-      when "br" then "\n"
-      when "script", "style" then ""
+      when "input" then plain(node.attr["type"] == "checkbox" ? (node.attr.key?("checked") ? "[x] " : "[ ] ") : "")
+      when "img" then plain(image_text(node))
+      when "br" then plain("\n")
+      when "script", "style" then []
+      when "b", "strong" then styled(node, children, bold: true)
+      when "i", "em" then styled(node, children, italic: true)
+      when "del", "s", "strike" then styled(node, children, strikethrough: true)
+      when "code", "kbd", "samp" then styled(node, children, code: true)
       else flow(node, children)
       end
     end
 
     def flow(node, children)
-      return children.map(&:text).join unless node.children.any?(&:block?)
-      children.map { |child| child.text.chomp }.reject { |value| value.strip.empty? }.join("\n")
+      return children.flat_map(&:runs) unless node.children.any?(&:block?)
+      join(children.reject { |child| child.text.strip.empty? }.map { |child| chomp(child.runs) })
+    end
+
+    # An autolink already shows where it leads.
+    def link(node, children)
+      label, href = styled(node, children, link: true), node.attr["href"].to_s
+      label.map(&:first).join == href.delete_prefix("mailto:") ? label : label + [[" (#{href})", {note: true}]]
     end
 
     def image_text(node) = "[image: #{node.attr["alt"] || node.attr["src"]}]"
 
-    def prefix(marker, value, continuation = " " * marker.length)
-      value.lines(chomp: true).map.with_index { |line, index| "#{index.zero? ? marker : continuation}#{line}" }.join("\n")
+    def plain(text) = [[text, {}]]
+    def styled(node, children, **style) = flow(node, children).map { |text, inner| [text, style.merge(inner)] }
+
+    def join(parts, separator = "\n")
+      parts.flat_map.with_index { |runs, index| index.zero? ? runs : [[separator, {}], *runs] }
     end
-    private_class_method :text, :html_text, :flow, :image_text, :prefix
+
+    def chomp(runs)
+      *rest, (text, style) = runs
+      text&.end_with?("\n") ? [*rest, [text.chomp, style]] : runs
+    end
+
+    def prefix(marker, runs, continuation = " " * marker.length)
+      lines = [[]]
+      runs.each do |text, style|
+        text.split(/(\n)/).each { |part| part == "\n" ? lines << [] : lines.last << [part, style] unless part.empty? }
+      end
+      lines.pop if lines.last.empty?
+      join(lines.map.with_index { |line, index| [[index.zero? ? marker : continuation, {}], *line] })
+    end
+    private_class_method :runs, :html_runs, :flow, :link, :image_text, :plain, :styled, :join, :chomp, :prefix
   end
 
   module Highlight
@@ -295,14 +329,14 @@ module Heze
       case node.type
       when :header
         size = {1 => :xl, 2 => :lg, 3 => :md}.fetch(node.attributes.fetch("level", 3).to_i, :sm)
-        Zaniah::UI::Label.new(node.text.to_s, size: size, wrap: :word)
+        text_view(node, size: size)
       when :codeblock
         runs = Highlight.tokens(node).flat_map { |line| line.map { |token, text| {text: text, color: syntax_color(token)} } }
         Zaniah::UI::Card.new(Zaniah::UI::Label.new(node.attributes["language"] || "code", tone: :muted, size: :xs),
           Zaniah::UI::RichText.new(runs, selectable: false))
       when :blockquote
         Zaniah::Div.new.flex_row.gap(10).border(1).border_color(@theme.colors.accent).p(12)
-          .child(Zaniah::UI::Label.new(node.text.to_s, wrap: :word))
+          .child(text_view(node))
       when :table
         header, *rows = node.children.flat_map(&:children).map { |row| row.children.map { |cell| cell.text.strip } }
         width = [@width / header.length, 160].max
@@ -312,13 +346,45 @@ module Heze
       when :hr
         Zaniah::UI::Divider.new
       when :p
-        images = paragraph_images(node, base_path) or return Zaniah::UI::Label.new(node.text.to_s, wrap: :word)
+        images = paragraph_images(node, base_path) or return text_view(node)
         Zaniah::Div.new.flex_col.gap(8).children(images)
       else
-        Zaniah::UI::Label.new(node.text.to_s, wrap: :word)
+        text_view(node)
       end
     rescue StandardError => error
       Zaniah::UI::EmptyState.new("Preview error", message: error.message)
+    end
+
+    def text_view(node, size: :md)
+      # Before 0.7, Zaniah's rich text could not wrap a run or change its font.
+      if node.runs.all? { |_, style| style.empty? } || !Zaniah::UI::RichText.const_defined?(:STYLE_KEYS)
+        return Zaniah::UI::Label.new(node.text.to_s, size: size, wrap: :word)
+      end
+      size = @theme.typography.public_send(:"size_#{size}")
+      Zaniah::UI::RichText.new(node.runs.map { |text, style| {text: text, **run_style(style)} }, selectable: false).style(font_size: size)
+    end
+
+    def run_style(style)
+      font = font_for(style)
+      colors = @theme.colors
+      result = {font: font, color: colors.text}
+      # The bundled font has one face, so emphasis falls back to a color.
+      result[:color] = colors.info if style[:link] || ((style[:bold] || style[:italic]) && font.equal?(@font))
+      result[:color] = colors.warning if style[:code]
+      result[:color] = colors.text_muted if style[:note] || style[:strikethrough]
+      result[:underline] = :single if style[:link]
+      result[:strikethrough] = true if style[:strikethrough]
+      result.slice(*Zaniah::UI::RichText::STYLE_KEYS)
+    end
+
+    # An installed bold or italic face of the same family, or else the font of plain text.
+    def font_for(style)
+      return @font unless style[:bold] || style[:italic]
+      @faces ||= {}
+      @faces[[style[:bold], style[:italic]]] ||= begin
+        face = @font_db.find(family: @font.family, weight: style[:bold] ? 700 : 400, style: style[:italic] ? :italic : :normal)
+        face.family == @font.family ? face : @font
+      end
     end
 
     def paragraph_images(node, base_path)
