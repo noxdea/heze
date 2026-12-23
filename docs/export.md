@@ -31,9 +31,7 @@ The renderer produces repeatable bytes for the same input, dimensions, theme, an
 heze notes.md --export notes.png --width 1200 --height 800 --watch
 ```
 
-Heze creates the initial PNG, then overwrites it when the Markdown file changes. It prints `heze: updated notes.md` after a successful refresh. Press Ctrl+C to stop. Watching a directory tracks only its first sorted Markdown file.
-
-Use a one-time export for [SVG files](svg.md); the current reload path parses changes as Markdown.
+Heze creates the initial PNG, then overwrites it when the Markdown or SVG file changes. It prints `heze: updated notes.md` after a successful refresh. Press Ctrl+C to stop. Watching a directory tracks only its first sorted Markdown file.
 
 ## Render from Ruby
 
@@ -53,11 +51,11 @@ File.binwrite("preview.png", renderer.render(document))
 
 `render` returns PNG bytes. Without options, `Heze::Renderer.new` uses the dark theme and a `900 × 1000` viewport, matching the CLI defaults.
 
-To read a source file through Heze's encoding detection and supply its directory for local image paths:
+To read a Markdown or SVG file through Heze's encoding detection and supply its directory for local image paths:
 
 ```ruby
 path = File.expand_path("notes.md")
-document = Heze::Markdown.parse(Heze::Source.read(path))
+document = Heze.load(path)
 png = renderer.render(document, base_path: File.dirname(path))
 File.binwrite("notes.png", png)
 ```

@@ -165,7 +165,11 @@ module Heze
   module Directory
     module_function
 
-    def markdown(path) = Dir[File.join(path, "**/*.md")].sort
+    def markdown(path) = Dir.glob("**/*.md", base: path).sort.map { |entry| File.join(path, entry) }
+  end
+
+  def self.load(path)
+    File.extname(path).downcase == ".svg" ? SVG.parse(path) : Markdown.parse(Source.read(path))
   end
 
   class Renderer
@@ -215,7 +219,7 @@ module Heze
           begin
             current = load_document.call(path)
             current_path = path
-            watcher = Watcher.new(path)
+            watcher &&= Watcher.new(path)
             error = nil
           rescue StandardError => load_error
             error = load_error
@@ -334,7 +338,11 @@ module Heze
 
     def initialize(path, latency: 0.1)
       @path, @latency, @last, @event_at = path, latency, (File.mtime(path) rescue nil), 0.0
-      @watch = defined?(Zaniah::Platform) && Zaniah::Platform.watch(File.dirname(path), latency: latency)
+      @watch = begin
+        Zaniah::Platform.watch(File.dirname(path), latency: latency)
+      rescue StandardError
+        nil # poll still compares modification times
+      end
     end
 
     def poll
@@ -381,61 +389,54 @@ module Heze
         opts.on("--no-watch") { options[:no_watch] = true }
         opts.on("--watch") { options[:watch] = true }
       end.parse!(argv)
-      path = argv.fetch(0)
-      document_path = if File.directory?(path)
-        Directory.markdown(path).first or raise Error, "no Markdown files in #{path}"
-      elsif File.extname(path).downcase == ".svg"
-        path
-      else
-        path
-      end
-      document = File.extname(document_path).downcase == ".svg" ? SVG.parse(document_path) : Markdown.parse(Source.read(document_path))
+      path = argv.first or raise Error, "expected a Markdown file, SVG file, or directory"
+      files = Directory.markdown(path) if File.directory?(path)
+      raise Error, "no Markdown files in #{path}" if files&.empty?
+      target = files ? files.first : path
+      document = Heze.load(target)
+      summary = "heze: #{path} (#{document.type if document.respond_to?(:type)})"
       if options[:export]
-        bytes = Renderer.new(theme: Theme.resolve(options[:theme]), width: options[:width], height: options[:height]).render(
-          document, base_path: File.dirname(File.expand_path(document_path))
-        )
-        File.binwrite(options[:export], bytes)
+        export(document, target, options)
       elsif out.tty? && options[:backend] != :headless
+        renderer = renderer(options)
         begin
-          target = File.directory?(path) ? Directory.markdown(path).first : path
-          files = File.directory?(path) ? Directory.markdown(path) : nil
-          watcher = options[:no_watch] || !target ? nil : Watcher.new(target)
-          loader = target && ->(selected = target) { Markdown.parse(Source.read(selected)) }
-          Renderer.new(theme: Theme.resolve(options[:theme]), width: options[:width], height: options[:height]).show(
-            document, backend: options[:backend], title: "Heze — #{File.basename(path)}", watcher: watcher, loader: loader,
-            files: files, selected_path: target
+          renderer.show(
+            document, backend: options[:backend], title: "Heze — #{File.basename(path)}",
+            watcher: options[:no_watch] ? nil : Watcher.new(target), loader: Heze.method(:load), files: files, selected_path: target
           )
+          return 0
         rescue StandardError => error
           err.puts "heze: native preview unavailable: #{error.message}"
-          out.puts "heze: #{path} (#{document.type if document.respond_to?(:type)})"
+          out.puts summary
         end
       else
-        out.puts "heze: #{path} (#{document.type if document.respond_to?(:type)})"
-        Directory.markdown(path).each { |entry| out.puts "  #{entry}" } if File.directory?(path)
+        out.puts summary
+        files&.each { |entry| out.puts "  #{entry}" }
       end
       watch = options[:watch] || (!options[:no_watch] && !options[:export] && out.tty?)
-      watch(path, options, out: out, err: err) if watch
+      watch(target, options, out: out, err: err) if watch
       0
-    rescue OptionParser::ParseError, KeyError, Error => error
+    rescue OptionParser::ParseError, SystemCallError, ArgumentError, Zaniah::Error, Error => error
       err.puts "heze: #{error.message}"
       1
     end
 
-    def self.watch(path, options, out:, err:)
-      target = File.directory?(path) ? Directory.markdown(path).first : path
-      return unless target
+    def self.renderer(options)
+      Renderer.new(theme: Theme.resolve(options[:theme]), width: options[:width], height: options[:height])
+    end
+
+    def self.export(document, target, options)
+      File.binwrite(options[:export], renderer(options).render(document, base_path: File.dirname(File.expand_path(target))))
+    end
+
+    def self.watch(target, options, out:, err:)
       watcher = Watcher.new(target)
       loop do
         sleep 0.1
         next unless watcher.poll
         begin
-          document = Markdown.parse(Source.read(target))
-          if options[:export]
-            png = Renderer.new(theme: Theme.resolve(options[:theme]), width: options[:width], height: options[:height]).render(
-              document, base_path: File.dirname(File.expand_path(target))
-            )
-            File.binwrite(options[:export], png)
-          end
+          document = Heze.load(target)
+          export(document, target, options) if options[:export]
           out.puts "heze: updated #{target}"
         rescue StandardError => error
           err.puts "heze: #{error.message}"
@@ -444,6 +445,6 @@ module Heze
     rescue Interrupt
       out.puts "heze: stopped"
     end
-    private_class_method :watch
+    private_class_method :renderer, :export, :watch
   end
 end

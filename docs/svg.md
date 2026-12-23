@@ -17,16 +17,16 @@ Save this as `mark.svg`:
 </svg>
 ```
 
-Open a static preview, or export it without a window:
+Open a preview that reloads after each save, or export it without a window:
 
 ```bash
-heze mark.svg --no-watch
+heze mark.svg
 heze mark.svg --width 256 --height 256 --theme light --export mark.png
 ```
 
 The width and height options set the output viewport. The SVG's own dimensions and `viewBox` describe the artwork; Heze adds padding and the selected theme's background around it.
 
-Use `--no-watch` for an SVG preview and reopen it after editing. The current live reload path parses changes as Markdown, so it does not provide SVG live reload. Pass SVG files directly; the directory browser lists Markdown only.
+A save that contains an unsupported feature shows the error and reloading continues with the next save. Add `--watch` to an export to rewrite the PNG on each save. Pass SVG files directly; the directory browser lists Markdown only.
 
 ## Supported artwork
 

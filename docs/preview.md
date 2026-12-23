@@ -33,15 +33,13 @@ For a single file, disable live reload with:
 heze notes.md --no-watch
 ```
 
-In the current directory browser, selecting a different file starts a watcher for that file even when the preview was opened with `--no-watch`.
-
 `--watch` is useful outside an interactive preview. For example, print update notifications without a window:
 
 ```bash
 heze notes.md --backend headless --watch
 ```
 
-Press Ctrl+C to stop watching. When watching a directory outside a preview, only its first sorted Markdown file is watched. To refresh a PNG on each save, see [watched exports](export.md#refresh-an-export-on-save). For SVG files, use the [static SVG workflow](svg.md).
+Press Ctrl+C to stop watching. When watching a directory outside a preview, only its first sorted Markdown file is watched. To refresh a PNG on each save, see [watched exports](export.md#refresh-an-export-on-save). [SVG files](svg.md) reload the same way.
 
 ## Choose a backend
 

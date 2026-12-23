@@ -2,6 +2,7 @@ module Heze
   VERSION: String
   class Error < StandardError
   end
+  def self.load: (String path) -> untyped
   module Source
     def self.read: (String path) -> String
   end

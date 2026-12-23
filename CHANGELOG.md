@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Reload SVG files in the native preview and under `--watch`.
+- Draw local images that stand alone in a paragraph.
+- Render Markdown tables instead of a preview error.
+- Show typographic quotes, dashes, entities, task-list markers, and HTML breaks as text instead of internal names.
+- Size headings by level, indent nested lists, and keep the first number of an ordered list.
+- Use installed fonts for characters that the bundled font lacks, such as Japanese.
+- Map nested Markdown in linear time; a 12-level list took seconds.
+- Load the syntax highlighter only for documents with code blocks.
+- Exit when the preview window closes, honor `--no-watch` in the directory browser, and report missing arguments, invalid sizes, and unwritable paths without a backtrace.
+- Add `Heze.load` to open a Markdown or SVG file.
+
 ## 0.1.0 - 2026-09-20
 
 - Initial release.

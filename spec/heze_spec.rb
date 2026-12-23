@@ -86,10 +86,58 @@ RSpec.describe Heze do
     FileUtils.remove_entry(dir) if dir
   end
 
+  it "reports unusable arguments without a backtrace" do
+    dir = Dir.mktmpdir("heze-cli")
+    path = File.join(dir, "doc.md")
+    File.write(path, "# title\n")
+    [[], [path, "--width", "0", "--export", File.join(dir, "x.png")], [path, "--export", File.join(dir, "missing", "x.png")]].each do |argv|
+      err = StringIO.new
+      expect(Heze::CLI.run(argv, out: StringIO.new, err: err)).to eq(1)
+      expect(err.string).to start_with("heze: ")
+    end
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
   def wait_until
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
     sleep 0.05 until yield || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
     expect(yield).to be_truthy
+  end
+
+  it "refreshes a watched SVG export" do
+    dir = Dir.mktmpdir("heze-svg")
+    path, png = File.join(dir, "mark.svg"), File.join(dir, "mark.png")
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="%s"/></svg>'
+    File.write(path, format(svg, "#ff0000"))
+    out, err = StringIO.new, StringIO.new
+    thread = Thread.new { Heze::CLI.run([path, "--watch", "--width", "80", "--height", "80", "--export", png], out: out, err: err) }
+    shows = ->(color) { File.file?(png) && File.size?(png) && Zaniah::PNG.decode(File.binread(png)).last.unpack("N*").include?(color) rescue false }
+    wait_until { shows.call(0xff0000ff) }
+    File.write(path, format(svg, "#00ff00"))
+    offset = 0
+    wait_until do
+      File.utime(Time.now, Time.now + (offset += 5), path)
+      shows.call(0x00ff00ff)
+    end
+    expect(err.string).to eq("")
+  ensure
+    thread&.kill&.join
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "returns after the preview window closes" do
+    dir = Dir.mktmpdir("heze-close")
+    path = File.join(dir, "doc.md")
+    File.write(path, "# title\n")
+    out = StringIO.new
+    allow(out).to receive(:tty?).and_return(true)
+    allow_any_instance_of(Heze::Renderer).to receive(:show)
+    thread = Thread.new { Heze::CLI.run([path], out: out, err: StringIO.new) }
+    expect(thread.join(10)&.value).to eq(0)
+  ensure
+    thread&.kill&.join
+    FileUtils.remove_entry(dir) if dir
   end
 
   it "rejects unsupported SVG features" do
