@@ -1,7 +1,7 @@
 ---
 layout: guide
 title: PNG export
-description: Export a fixed-size viewport from the command line or Ruby.
+description: Export a viewport or a whole document from the command line or Ruby.
 ---
 
 ## Export from the command line
@@ -17,9 +17,16 @@ heze notes.md --export notes.png --width 1200 --height 800 --theme light
 | `--export PATH` | None | Write the image to this path |
 | `--width N` | `900` | Image width in pixels |
 | `--height N` | `1000` | Image height in pixels |
+| `--full` | Off | Make the image as tall as the document, ignoring `--height` |
 | `--theme NAME` | `dark` | Use `dark`, `light`, or `high_contrast` |
 
-Use positive integer dimensions. The output is a fixed viewport, not a paginated or automatically fitted document; content below its height is outside the image. Increase the height or shorten the document when necessary.
+Use positive integer dimensions. The output is one viewport, and content below its height is outside the image. To export everything, use `--full`:
+
+```bash
+heze README.md --export readme.png --full
+```
+
+A full export holds at most 32,000,000 pixels, which is 35,555 pixels of height at the default width. Heze reports a longer document instead of cutting it.
 
 An existing output file is overwritten. Create the destination directory before exporting there. When the input is a directory, Heze exports its first sorted Markdown file without the browser sidebar; pass a specific file to choose another document.
 
@@ -49,7 +56,7 @@ renderer = Heze::Renderer.new(
 File.binwrite("preview.png", renderer.render(document))
 ```
 
-`render` returns PNG bytes. Without options, `Heze::Renderer.new` uses the dark theme and a `900 × 1000` viewport, matching the CLI defaults.
+`render` returns PNG bytes. Without options, `Heze::Renderer.new` uses the dark theme and a `900 × 1000` viewport, matching the CLI defaults. `render(document, full: true)` returns the whole document.
 
 To read a Markdown or SVG file through Heze's encoding detection and supply its directory for local image paths:
 

@@ -172,6 +172,18 @@ RSpec.describe Heze do
     expect { Heze::Renderer.new }.to raise_error(Zaniah::Error, "no fonts")
   end
 
+  it "exports the whole document at the height it needs" do
+    renderer = Heze::Renderer.new(width: 200, height: 60)
+    size = ->(source, **options) { Zaniah::PNG.decode(renderer.render(Heze::Markdown.parse(source), **options)).first(2) }
+    long = "word " * 200 + "\n\n" + "- item\n" * 30
+    expect(size.call(long)).to eq([200, 60])
+    width, height = size.call(long, full: true)
+    expect([width, height]).to match([200, be > 700])
+    expect(size.call("a", full: true).last).to be < 60
+    stub_const("Heze::Renderer::PIXEL_LIMIT", 200 * (height - 1))
+    expect { size.call(long, full: true) }.to raise_error(Heze::Error, /limit is #{height - 1}/)
+  end
+
   it "tolerates a deleted watched file" do
     dir = Dir.mktmpdir("heze-watch")
     path = File.join(dir, "doc.md")

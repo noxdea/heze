@@ -173,6 +173,7 @@ module Heze
 
   class Renderer
     IMAGE_CACHE_LIMIT = 32
+    PIXEL_LIMIT = 32_000_000
 
     def initialize(theme: Zaniah::Theme.dark, width: 900, height: 1000)
       @theme, @width, @height, @images = theme, width, height, {}.compare_by_identity
@@ -183,17 +184,13 @@ module Heze
       @text_system = Zaniah::TextSystem::Renderer.new(font: @font, font_db: @font_db)
     end
 
-    def render(document, base_path: nil)
-      app = Zaniah::App.new
-      window = app.open_window(backend: :headless, width: @width, height: @height)
-      app.global(:theme, @theme)
-      window.text_system = @text_system
-      window.draw { element(document, base_path: base_path).first }
-      window.tick
-      device = window.device
-      Zaniah::PNG.encode(device.width.to_i, device.height.to_i, device.pixels)
-    ensure
-      window&.close
+    # With full, the image is as tall as the document instead of the viewport.
+    def render(document, base_path: nil, full: false)
+      height = full ? full_height(document, base_path) : @height
+      draw(height, -> { element(document, base_path: base_path).first }) do |window|
+        device = window.device
+        Zaniah::PNG.encode(device.width.to_i, device.height.to_i, device.pixels)
+      end
     end
 
     def show(document, backend: :auto, title: "Heze", watcher: nil, loader: nil, files: nil, selected_path: nil)
@@ -248,13 +245,38 @@ module Heze
 
     private
 
-    def element(document, files: nil, selected_path: nil, base_path: nil, on_select: nil)
+    def draw(height, content)
+      app = Zaniah::App.new
+      window = app.open_window(backend: :headless, width: @width, height: height)
+      app.global(:theme, @theme)
+      window.text_system = @text_system
+      window.draw { content.call }
+      window.tick
+      yield window
+    ensure
+      window&.close
+    end
+
+    def full_height(document, base_path)
+      height = if document.is_a?(Zaniah::SVG)
+        document.height + 64
+      else
+        # Overscanning every row makes the list measure all of them in one small frame.
+        view, scroll = element(document, base_path: base_path, overscan: document.children.length)
+        draw(1, -> { view }) { scroll.total_height }
+      end
+      height = [height.ceil, 1].max
+      return height if @width * height <= PIXEL_LIMIT
+      raise Error, "the full document is #{height} pixels tall; at width #{@width} the limit is #{PIXEL_LIMIT / @width}"
+    end
+
+    def element(document, files: nil, selected_path: nil, base_path: nil, on_select: nil, overscan: 2)
       if document.is_a?(Zaniah::SVG)
         root = Zaniah::Div.new.p(32).bg(@theme.colors.background).child(document)
         [root, nil]
       else
         nodes = document.children.first(50_000)
-        scroll = Zaniah::List.new(count: nodes.length, estimated_height: 40) do |index|
+        scroll = Zaniah::List.new(count: nodes.length, estimated_height: 40, overscan: overscan) do |index|
           Zaniah::Div.new.p([7, 0]).child(render_node(nodes[index], base_path: base_path))
         end.flex_1
         return [Zaniah::Div.new.flex_col.bg(@theme.colors.background).child(scroll), scroll] unless files&.any?
@@ -377,6 +399,7 @@ module Heze
         opts.on("--export PATH") { |v| options[:export] = v }
         opts.on("--width N", Integer) { |v| options[:width] = v }
         opts.on("--height N", Integer) { |v| options[:height] = v }
+        opts.on("--full", "Export the whole document instead of one viewport") { options[:full] = true }
         opts.on("--theme NAME") { |v| options[:theme] = v }
         opts.on("--backend NAME") do |value|
           backend = value.to_sym
@@ -423,7 +446,7 @@ module Heze
     end
 
     def self.export(document, target, options)
-      File.binwrite(options[:export], renderer(options).render(document, base_path: File.dirname(File.expand_path(target))))
+      File.binwrite(options[:export], renderer(options).render(document, base_path: File.dirname(File.expand_path(target)), full: options[:full]))
     end
 
     def self.watch(target, options, out:, err:)

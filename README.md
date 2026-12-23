@@ -80,6 +80,7 @@ Usage: heze PATH [options]
 | `--export PATH` | Write a PNG instead of opening a preview | — |
 | `--width N` | Preview or export width | `900` |
 | `--height N` | Preview or export height | `1000` |
+| `--full` | Export the whole document instead of one viewport | Off |
 | `--theme NAME` | Select a named theme | `dark` |
 | `--backend NAME` | `auto`, `headless`, `tui`, `mac`, `linux`, or `windows` | `auto` |
 | `--watch` | Watch for changes outside an interactive preview | off |

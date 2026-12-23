@@ -60,7 +60,7 @@ Export the document at a chosen size:
 heze notes.md --width 1200 --height 800 --export notes.png
 ```
 
-This creates `notes.png` in the current directory and exits. The image captures one viewport; increase the height for longer documents. See [PNG export](export.md) for themes, repeated exports, and the Ruby API.
+This creates `notes.png` in the current directory and exits. The image captures one viewport; add `--full` to include a whole longer document. See [PNG export](export.md) for themes, repeated exports, and the Ruby API.
 
 ## If a window does not appear
 
