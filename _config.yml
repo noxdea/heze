@@ -1,5 +1,5 @@
 title: Heze
-description: Preview Markdown and SVG documents and export deterministic PNG images.
+description: Preview Markdown and SVG documents and export deterministic PNG images and PDF pages.
 url: https://noxdea.github.io
 baseurl: /heze
 repository: noxdea/heze
@@ -19,7 +19,7 @@ guide:
     url: /docs/
   - title: Previewing documents
     url: /docs/preview.html
-  - title: PNG export
+  - title: PNG and PDF export
     url: /docs/export.html
   - title: SVG input
     url: /docs/svg.html

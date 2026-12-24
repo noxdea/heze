@@ -14,5 +14,6 @@ module Heze
   end
   class Renderer
     def render: (untyped document, ?base_path: String?, ?full: boolish) -> String
+    def render_pdf: (untyped document, ?base_path: String?) -> String
   end
 end

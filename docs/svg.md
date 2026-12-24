@@ -47,7 +47,7 @@ Nested SVG viewports and external `use` references are unsupported. Convert text
 
 Zaniah limits source files to 2 MiB, tree depth to 64, element count to 10,000, and an individual SVG raster to 1,048,576 pixels. Large artwork or a high display scale can exceed the raster limit even when the source is small.
 
-For `unsupported SVG element`, simplify the source and retry with the minimal icon above. A PNG export follows the same SVG restrictions.
+For `unsupported SVG element`, simplify the source and retry with the minimal icon above. Exports follow the same SVG restrictions.
 
 ## Render an SVG from Ruby
 
@@ -63,4 +63,4 @@ renderer = Heze::Renderer.new(
 File.binwrite("mark.png", renderer.render(svg))
 ```
 
-Return to [PNG export](export.md) for viewport options or [getting started](index.md) for installation and platform requirements.
+Return to [PNG and PDF export](export.md) for viewport options or [getting started](index.md) for installation and platform requirements.

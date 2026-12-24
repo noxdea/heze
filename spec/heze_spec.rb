@@ -3,6 +3,7 @@
 require "tempfile"
 require "fileutils"
 require "stringio"
+require "okab/zaniah_vector"
 
 RSpec.describe Heze do
   it "maps Markdown headings and paragraphs" do
@@ -36,7 +37,7 @@ RSpec.describe Heze do
     document = Heze::Markdown.parse("3. a\n4. b\n   - c\n\n> one\n> two\n")
     list, quote = document.children.reject { |node| node.type == :blank }
     expect(list.text).to eq("3. a\n4. b\n   • c")
-    expect(quote.text).to eq("│ one\n│ two")
+    expect(quote.text).to eq("│ one two")
   end
 
   it "maps deeply nested lists without repeating the work at each level" do
@@ -70,10 +71,34 @@ RSpec.describe Heze do
     expect(heights.uniq.length).to be > 1
   end
 
-  it "renders tables, including cells that contain the text separator" do
-    table = preview("| Name | Value |\n|---|---|\n| a \\| b | 1 |\n")
-    expect(table).to be_a(Zaniah::UI::Table)
-    expect(table.tui_cells).to eq("Name | Value\na | b | 1")
+  # What the preview draws, as text with its position, size, and color.
+  def drawn(source, width: 400)
+    renderer = Heze::Renderer.new(width: width, height: 400)
+    recorder = renderer.send(:vector, Heze::Markdown.parse(source), width, 400)
+    recorder.commands.grep(Zaniah::Vector::GlyphRun).map { |run| [run.text, run.glyphs.first[1], run.glyphs.first[2], run.size, run.color] }
+      .sort_by { |run| run.values_at(2, 1) }
+  end
+
+  it "renders tables with aligned, wrapped, and styled cells" do
+    runs = drawn("| Name | Value |\n|---|--:|\n| a \\| b | `1` |\n| #{"word " * 30} | 2 |\n")
+    x = runs.to_h { |text, left, *| [text.strip, left] }
+    expect(x.fetch("Name")).to eq(x.fetch("a | b"))
+    expect(x.fetch("Value")).to be > 300
+    expect(x.fetch("1")).to be > x.fetch("Value")
+    expect(runs.count { |text, *| text.start_with?("word") }).to be > 1
+  end
+
+  it "leaves out heading markers, front matter, and blank rows" do
+    runs = drawn("---\nlayout: guide\ntitle: x\n---\n\n## Title\n\ntext\n\n\n\nmore\n\n---\n\nkey: value\n\n---\n")
+    expect(runs.map(&:first)).to eq(["Title", "text", "more", "key: value"])
+    expect(runs.map { |run| run[3] }.first).to be > runs[1][3]
+    expect(runs.map { |run| run[1] }).to all(be >= 16)
+    expect(runs[2][2] - runs[1][2]).to be < 40
+  end
+
+  it "draws what a quote contains" do
+    runs = drawn("> one\n>\n> - two\n>\n> ```\n> three\n> ```\n")
+    expect(runs.map(&:first)).to eq(["one", "• two", "code", "three"])
   end
 
   it "draws local images and keeps the text of images it cannot open" do
@@ -201,6 +226,50 @@ RSpec.describe Heze do
     expect(size.call("a", full: true).last).to be < 60
     stub_const("Heze::Renderer::PIXEL_LIMIT", 200 * (height - 1))
     expect { size.call(long, full: true) }.to raise_error(Heze::Error, /limit is #{height - 1}/)
+  end
+
+  it "exports pages without losing, repeating, or cutting text" do
+    code = Array.new(90) { |index| "code#{index} = 1" }.join("\n")
+    source = "# First\n\n#{"word " * 40}\n\n```ruby\n#{code}\n```\n\n" + Array.new(12) { |index| "## Part#{index}\n\n#{"text " * 60}\n\n" }.join
+    drawn = Hash.new { |hash, page| hash[page] = [] }
+    allow_any_instance_of(Okab::Page).to receive(:glyph).and_wrap_original do |original, *args, **options|
+      drawn[original.receiver] << [options[:y], options[:unicode]]
+      original.call(*args, **options)
+    end
+    pdf = Heze::Renderer.new(theme: Zaniah::Theme.light, width: 300, height: 400).render_pdf(Heze::Markdown.parse(source))
+    expect(pdf).to start_with("%PDF-")
+    expect(pdf.scan("/Title").length).to eq(14)
+    expect(drawn.length).to be > 5
+    expect(drawn.values.flatten(1).map(&:first)).to all(be_between(12, 388))
+
+    text = drawn.values.map { |glyphs| glyphs.group_by(&:first).sort_by { |y, _| -y }.map { |_, line| line.map(&:last).join } }
+    lines = text.flatten.join("\n")
+    expect(lines.scan(/code\d+/)).to eq(Array.new(90) { |index| "code#{index}" })
+    expect(lines.scan(/Part\d+/)).to eq(Array.new(12) { |index| "Part#{index}" })
+    expect(lines.scan("text").length).to eq(720)
+    expect(text.map(&:last)).to all(satisfy { |line| !line.start_with?("Part") })
+  end
+
+  it "exports PDF files by name, with the page size and theme of a print" do
+    dir = Dir.mktmpdir("heze-pdf")
+    File.write(File.join(dir, "doc.md"), "# Title\n")
+    File.write(File.join(dir, "box.svg"), '<svg width="100" height="50"><rect width="100" height="50" fill="#f00"/></svg>')
+    sizes = %w[doc.md box.svg].map do |name|
+      target = File.join(dir, "#{name}.pdf")
+      expect(Heze::CLI.run([File.join(dir, name), "--export", target], out: StringIO.new, err: $stderr)).to eq(0)
+      File.binread(target)[/MediaBox \[([^\]]+)\]/, 1].split.map(&:to_f)
+    end
+    expect(sizes).to eq([[0, 0, 595, 842], [0, 0, 164, 114]])
+    expect { Heze::Renderer.new(height: 100).render_pdf(Heze::Markdown.parse("a")) }.to raise_error(Heze::Error, /height/)
+  ensure
+    FileUtils.remove_entry(dir) if dir
+  end
+
+  it "joins source lines and keeps real line breaks" do
+    text = ->(source) { Heze::Markdown.parse(source).children.first.text }
+    expect(text.call("one\ntwo  \nthree `a\nb`")).to eq("one two\nthree a b")
+    expect(text.call("<p>\n  <a href=\"x\">A</a> ·\n  <a href=\"y\">B</a>\n</p>")).to eq("A · B ")
+    expect(text.call("<pre>\na\n  b\n</pre>")).to eq("a\n  b")
   end
 
   it "tolerates a deleted watched file" do

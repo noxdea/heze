@@ -58,7 +58,7 @@ Run the terminal backend from an interactive terminal:
 heze notes.md --backend tui
 ```
 
-Noninteractive output prints a summary regardless of the requested preview backend. PNG [exports](export.md) always use the headless renderer.
+Noninteractive output prints a summary regardless of the requested preview backend. [Exports](export.md) always use the headless renderer.
 
 ## Set the size and theme
 
@@ -74,14 +74,15 @@ When the optional [Auva](https://github.com/noxdea/auva) gem is available, `--th
 
 Heze parses GitHub Flavored Markdown and renders a simplified document view:
 
-- Headings retain their `#` markers; ordered and unordered lists become text with numbers or bullets.
-- Quotes receive a border, and fenced code blocks use syntax highlighting when a lexer is available.
+- Headings are sized by level; ordered and unordered lists become text with numbers or bullets.
+- YAML front matter is left out, and single line breaks in a paragraph become spaces.
+- Quotes receive a bar at the side, and fenced code blocks use syntax highlighting when a lexer is available.
 - Bold and italic text uses an installed face of the theme font, or a color when there is none. Inline code has its own color, and strikethrough text is dimmed. Lines under links and through strikethrough text need a newer Zaniah such as 0.12, and Zaniah 0.6 shows inline text plain.
 - Links show their label followed by the URL rather than acting as browser links.
 - A paragraph that contains only local PNG, JPEG, or GIF images draws them, scaled down to the viewport width. Other images appear as text such as `[image: diagram]`. Heze does not fetch remote images.
-- Tables have equal-width columns, and long cell text is clipped.
+- Tables have equal-width columns with the alignment from the Markdown, and long cell text wraps.
 - HTML elements contribute their text. Comments, scripts, and styles are left out.
 
 The preview does not apply a web page's HTML or CSS styling. It displays at most the first 50,000 top-level document nodes.
 
-Continue with [PNG export](export.md), or return to [getting started](index.md).
+Continue with [PNG and PDF export](export.md), or return to [getting started](index.md).

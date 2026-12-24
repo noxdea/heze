@@ -1,7 +1,7 @@
 ---
 layout: guide
-title: PNG export
-description: Export a viewport or a whole document from the command line or Ruby.
+title: PNG and PDF export
+description: Export a viewport, a whole document, or PDF pages from the command line or Ruby.
 ---
 
 ## Export from the command line
@@ -32,6 +32,16 @@ An existing output file is overwritten. Create the destination directory before 
 
 The renderer produces repeatable bytes for the same input, dimensions, theme, and rendering environment. Latin text uses a bundled font. Characters it lacks, such as Japanese, come from an installed font, so they and installed dependency versions can affect results across machines.
 
+## Export a PDF
+
+```bash
+heze notes.md --export notes.pdf
+```
+
+A file name that ends in `.pdf` writes a PDF of the whole document, on A4 pages and in the `light` theme. `--width` and `--height` set the page size in points, so `--width 612 --height 792` is US Letter. The text stays searchable, and the headings become bookmarks.
+
+Paragraphs, tables, and code blocks move to the next page when they do not fit. Those taller than a page continue on the next one between two lines. An SVG file becomes one page of its own size.
+
 ## Refresh an export on save
 
 ```bash
@@ -57,6 +67,13 @@ File.binwrite("preview.png", renderer.render(document))
 ```
 
 `render` returns PNG bytes. Without options, `Heze::Renderer.new` uses the dark theme and a `900 × 1000` viewport, matching the CLI defaults. `render(document, full: true)` returns the whole document.
+
+`render_pdf(document)` returns a PDF whose pages have the renderer's width and height:
+
+```ruby
+renderer = Heze::Renderer.new(theme: Heze::Theme.resolve(:light), width: 595, height: 842)
+File.binwrite("preview.pdf", renderer.render_pdf(document))
+```
 
 To read a Markdown or SVG file through Heze's encoding detection and supply its directory for local image paths:
 

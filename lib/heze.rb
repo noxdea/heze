@@ -56,12 +56,14 @@ module Heze
   end
 
   module Markdown
+    # Metadata for site generators, not part of the document.
+    FRONT_MATTER = /\A---[ \t]*\r?\n(?=[\w-]+[ \t]*:)(?:(?!---|\.\.\.).*\n)*(?:---|\.\.\.)[ \t]*(?:\r?\n|\z)/
     TYPOGRAPHY = {laquo_space: "« ", raquo_space: " »"}.freeze
     module_function
 
     def parse(text)
-      text = text.to_s.delete_prefix("\uFEFF")
-      document = Kramdown::Document.new(text, input: "GFM")
+      text = text.to_s.delete_prefix("\uFEFF").sub(FRONT_MATTER, "")
+      document = Kramdown::Document.new(text, input: "GFM", hard_wrap: false)
       Node.new(type: :document, text: nil, children: document.root.children.map { |node| map(node) }, attributes: {})
     rescue StandardError => error
       raise Error, "markdown parse failed: #{error.message}"
@@ -72,6 +74,7 @@ module Heze
       attributes = node.attr.dup
       attributes["language"] = node.options[:lang] if node.type == :codeblock && node.options[:lang]
       attributes["level"] = node.options[:level] if node.type == :header
+      attributes["alignment"] = node.options[:alignment] if node.type == :table
       runs = runs(node, children)
       Node.new(type: node.type, text: runs.map(&:first).join, children: children, attributes: attributes, runs: runs)
     end
@@ -83,7 +86,9 @@ module Heze
       when :entity then plain(node.value.char)
       when :strong then styled(node, children, bold: true)
       when :em then styled(node, children, italic: true)
-      when :codespan, :codeblock then [[node.value.to_s, {code: true}]]
+      when :text then plain(unwrap(node.value))
+      when :codespan then [[unwrap(node.value), {code: true}]]
+      when :codeblock then [[node.value.to_s, {code: true}]]
       when :a then link(node, children)
       when :img then plain(image_text(node))
       when :header then plain("#{"#" * node.options.fetch(:level, 1)} ") + flow(node, children)
@@ -95,7 +100,8 @@ module Heze
       when :table then join(children.flat_map(&:children).map { |row| join(row.children.map(&:runs), " | ") })
       when :hr then plain("---")
       when :footnote then plain("[^#{node.options[:name]}]")
-      when :blank, :br, :comment, :xml_comment, :xml_pi then []
+      when :br then plain("\n")
+      when :blank, :comment, :xml_comment, :xml_pi then []
       when :html_element then html_runs(node, children)
       else node.children.empty? ? plain(node.value.to_s) : flow(node, children)
       end
@@ -107,6 +113,7 @@ module Heze
       when "img" then plain(image_text(node))
       when "br" then plain("\n")
       when "script", "style" then []
+      when "pre" then [[raw_text(node).delete_prefix("\n").chomp, {code: true}]]
       when "b", "strong" then styled(node, children, bold: true)
       when "i", "em" then styled(node, children, italic: true)
       when "del", "s", "strike" then styled(node, children, strikethrough: true)
@@ -116,8 +123,28 @@ module Heze
     end
 
     def flow(node, children)
-      return children.flat_map(&:runs) unless node.children.any?(&:block?)
+      return tidy(children.flat_map(&:runs), block?(node)) unless node.children.any? { |child| block?(child) }
       join(children.reject { |child| child.text.strip.empty? }.map { |child| chomp(child.runs) })
+    end
+
+    # Kramdown calls links and the like blocks when they start a line of an HTML block.
+    def block?(node)
+      node.block? && !(node.type == :html_element && Kramdown::Parser::Html::Constants::HTML_SPAN_ELEMENTS.include?(node.value))
+    end
+
+    # A line break in the source is a space.
+    def unwrap(text) = text.to_s.gsub(/\s*\n\s*/, " ")
+
+    def raw_text(node) = node.value.is_a?(String) && node.type != :html_element ? node.value : node.children.map { |child| raw_text(child) }.join
+
+    # Spaces do not count at the start of a line or after another space.
+    def tidy(runs, line_start)
+      runs.filter_map do |text, style|
+        text = text.sub(/\A +/, "") if line_start && !style[:code]
+        next if text.empty?
+        line_start = text.end_with?(" ", "\n")
+        [text, style]
+      end
     end
 
     # An autolink already shows where it leads.
@@ -137,7 +164,7 @@ module Heze
 
     def chomp(runs)
       *rest, (text, style) = runs
-      text&.end_with?("\n") ? [*rest, [text.chomp, style]] : runs
+      text&.match?(/[ \n]\z/) ? [*rest, [text.sub(/ ?\n?\z/, ""), style]] : runs
     end
 
     def prefix(marker, runs, continuation = " " * marker.length)
@@ -148,7 +175,7 @@ module Heze
       lines.pop if lines.last.empty?
       join(lines.map.with_index { |line, index| [[index.zero? ? marker : continuation, {}], *line] })
     end
-    private_class_method :runs, :html_runs, :flow, :link, :image_text, :plain, :styled, :join, :chomp, :prefix
+    private_class_method :runs, :html_runs, :flow, :block?, :unwrap, :raw_text, :tidy, :link, :image_text, :plain, :styled, :join, :chomp, :prefix
   end
 
   module Highlight
@@ -208,9 +235,12 @@ module Heze
   class Renderer
     IMAGE_CACHE_LIMIT = 32
     PIXEL_LIMIT = 32_000_000
+    MARGIN = 32
+    HEADING_SCALES = [2.0, 1.6, 1.3, 1.15, 1.0, 1.0].freeze
 
     def initialize(theme: Zaniah::Theme.dark, width: 900, height: 1000)
       @theme, @width, @height, @images = theme, width, height, {}.compare_by_identity
+      @margin = [(width * 0.04).round, MARGIN].min
       # The bundled font keeps Latin text identical across machines; installed fonts
       # only supply the characters it lacks.
       @font = Zaniah::TextSystem::FontDB.new(paths: []).find(family: theme.typography.font_sans)
@@ -225,6 +255,24 @@ module Heze
         device = window.device
         Zaniah::PNG.encode(device.width.to_i, device.height.to_i, device.pixels)
       end
+    end
+
+    # Pages of the renderer's width and height in points, with bookmarks for the headings.
+    def render_pdf(document, base_path: nil)
+      require "okab"
+      require "okab/zaniah_vector"
+      svg, @bookmark_level = document.is_a?(Zaniah::SVG), -1
+      @images.clear
+      @image_height = page_capacity - 14 # the padding of a row
+      title = document.children.find { |node| node.type == :header } unless svg
+      pdf = Okab::Document.new(title: title && heading(title), creator: "Heze", compress: true)
+      svg ? svg_page(pdf, document) : pages(pdf, document, base_path)
+      pdf.render
+    rescue Okab::Error, Alhena::Error => error
+      raise Error, "cannot write PDF: #{error.message}"
+    ensure
+      @images.clear
+      @image_height = nil
     end
 
     def show(document, backend: :auto, title: "Heze", watcher: nil, loader: nil, files: nil, selected_path: nil)
@@ -279,6 +327,102 @@ module Heze
 
     private
 
+    def svg_page(pdf, document)
+      width, height = document.width + 64, document.height + 64
+      Okab::ZaniahVector.draw(pdf.page(width: width, height: height), vector(document, width, height))
+    end
+
+    # Each page starts with the row that did not fit on the one before. A row taller than a page
+    # goes on where it was cut, and within is how much of it is already drawn.
+    def pages(pdf, document, base_path)
+      nodes, first, within, height = rows(document), 0, 0, 0
+      raise Error, "a PDF page needs a height of #{@margin * 2 + 72} or more" if page_capacity < 72
+      loop do
+        rest, list = document.with(children: nodes.drop(first)), nil
+        recording = vector(rest, @width, page_capacity, base_path: base_path, edge: 0, overscan: 0) do |rows|
+          list = rows
+          list.update_height(0, height).scroll_y = within if within.positive?
+        end
+        ending, count = page_end(rest.children, list, within, recording)
+        page = pdf.page(width: @width, height: @height)
+        page.rect(0, 0, @width, @height).fill(Zaniah::Color.parse(@theme.colors.background).to_a.first(3))
+        Okab::ZaniahVector.draw(page, page_part(recording, list.scroll_y, within, ending))
+        bookmark(pdf, page, rest.children.first(count).drop(within.positive? ? 1 : 0))
+        break if count == rest.children.length
+
+        cut = ending - list.heights.prefix(count)
+        pad = count.zero? ? 0 : row_padding(rest.children, count, 0).first
+        within, height, first = cut.positive? ? cut - pad : 0, list.heights[count] - pad, first + count
+      end
+    end
+
+    def page_capacity = @height - @margin * 2
+
+    # Where the page ends in the list, and how many of its rows are complete there.
+    def page_end(nodes, list, within, recording)
+      limit, count = within + page_capacity, 0
+      count += 1 while count < nodes.length && list.heights.prefix(count + 1) <= limit
+      return [list.total_height, count] if count == nodes.length
+
+      top = list.heights.prefix(count)
+      if list.heights[count] > page_capacity && limit - top > 48
+        cut = line_break(recording, list.scroll_y, limit)
+        return [cut > [top, within].max ? cut : limit, count]
+      end
+      # A heading stays with what follows it.
+      kept = count
+      kept -= 1 while kept.positive? && nodes[kept - 1].type == :header
+      count = kept if kept.positive?
+      [list.heights.prefix(count), count]
+    end
+
+    # The lowest position up to the limit that does not cut through a line of text.
+    def line_break(recording, scroll, limit)
+      lines = recording.commands.grep(Zaniah::Vector::GlyphRun).flat_map do |run|
+        run.glyphs.map(&:last).uniq.map { |baseline| [scroll + baseline - run.size, scroll + baseline + run.size * 0.35] }
+      end
+      while (line = lines.find { |top, bottom| top < limit && bottom > limit })
+        limit = line.first
+      end
+      limit
+    end
+
+    # Moves what the list drew between two positions to the page, inside its margins.
+    # A shadow would become a large picture that adds nothing on paper.
+    def page_part(recording, scroll, start, ending)
+      shift = @margin + scroll - start
+      area = Zaniah::Bounds.new(0, @margin, @width, ending - start)
+      commands = recording.commands.filter_map do |command|
+        next if command.is_a?(Zaniah::Vector::Shadow)
+        next if command.is_a?(Zaniah::Vector::GlyphRun) && !(command.glyphs.first.last + scroll).between?(start, ending)
+
+        clip = command.clip
+        clip = clip ? area.intersect(Zaniah::Bounds.new(clip.x, clip.y + shift, clip.width, clip.height)) : area
+        next unless clip.width.positive? && clip.height.positive?
+        command.with(clip: clip, transform: (command.transform || Zaniah::Transform.identity).translate(0, shift))
+      end
+      Zaniah::Vector::Document.new(@width, @height, commands)
+    end
+
+    def bookmark(pdf, page, nodes)
+      nodes.each do |node|
+        next unless node.type == :header
+        @bookmark_level = [node.attributes.fetch("level", 1).to_i - 1, @bookmark_level + 1].min
+        pdf.outline(heading(node), page: page, level: @bookmark_level)
+      end
+    end
+
+    # The first run of a heading is its marker.
+    def heading(node) = node.runs.drop(1).map(&:first).join.strip
+
+    def vector(document, width, height, **options)
+      Zaniah::Vector.record(width: width, height: height, theme: @theme, text_system: @text_system) do
+        root, list = element(document, **options)
+        yield list if block_given?
+        root
+      end
+    end
+
     def draw(height, content)
       app = Zaniah::App.new
       window = app.open_window(backend: :headless, width: @width, height: height)
@@ -296,7 +440,7 @@ module Heze
         document.height + 64
       else
         # Overscanning every row makes the list measure all of them in one small frame.
-        view, scroll = element(document, base_path: base_path, overscan: document.children.length)
+        view, scroll = element(document, base_path: base_path, overscan: rows(document).length)
         draw(1, -> { view }) { scroll.total_height }
       end
       height = [height.ceil, 1].max
@@ -304,14 +448,16 @@ module Heze
       raise Error, "the full document is #{height} pixels tall; at width #{@width} the limit is #{PIXEL_LIMIT / @width}"
     end
 
-    def element(document, files: nil, selected_path: nil, base_path: nil, on_select: nil, overscan: 2)
+    def element(document, files: nil, selected_path: nil, base_path: nil, on_select: nil, overscan: 2, edge: @margin)
       if document.is_a?(Zaniah::SVG)
         root = Zaniah::Div.new.p(32).bg(@theme.colors.background).child(document)
         [root, nil]
       else
-        nodes = document.children.first(50_000)
+        nodes = rows(document)
         scroll = Zaniah::List.new(count: nodes.length, estimated_height: 40, overscan: overscan) do |index|
-          Zaniah::Div.new.p([7, 0]).child(render_node(nodes[index], base_path: base_path))
+          top, bottom = row_padding(nodes, index, edge)
+          Zaniah::Div.new.p([top, @margin, bottom, @margin])
+            .child(render_node(nodes[index], base_path: base_path))
         end.flex_1
         return [Zaniah::Div.new.flex_col.bg(@theme.colors.background).child(scroll), scroll] unless files&.any?
 
@@ -325,43 +471,70 @@ module Heze
       end
     end
 
+    def row_padding(nodes, index, edge)
+      [index.zero? ? edge : (nodes[index].type == :header ? 18 : 7), index == nodes.length - 1 ? edge : 7]
+    end
+
+    # Blank lines and comments have no text and would only add gaps.
+    def rows(document) = visible(document.children).first(50_000)
+    def visible(nodes) = nodes.reject { |node| node.text.strip.empty? }
+
     def render_node(node, base_path: nil)
       case node.type
       when :header
-        size = {1 => :xl, 2 => :lg, 3 => :md}.fetch(node.attributes.fetch("level", 3).to_i, :sm)
-        text_view(node, size: size)
+        # The first run is the marker.
+        text_view(node.runs.drop(1), size: @theme.typography.size_md * HEADING_SCALES.fetch(node.attributes.fetch("level", 6).to_i - 1, 1.0))
       when :codeblock
-        runs = Highlight.tokens(node).flat_map { |line| line.map { |token, text| {text: text, color: syntax_color(token)} } }
+        code = node.with(text: node.text.chomp)
+        runs = Highlight.tokens(code).flat_map { |line| line.map { |token, text| {text: text, color: syntax_color(token)} } }
         Zaniah::UI::Card.new(Zaniah::UI::Label.new(node.attributes["language"] || "code", tone: :muted, size: :xs),
           Zaniah::UI::RichText.new(runs, selectable: false))
       when :blockquote
-        Zaniah::Div.new.flex_row.gap(10).border(1).border_color(@theme.colors.accent).p(12)
-          .child(text_view(node))
+        Zaniah::Div.new.flex_col.gap(10).p([2, 0, 2, 14])
+          .style(border_widths: Zaniah::Edges.new(0, 0, 0, 3), border_color: @theme.colors.accent)
+          .children(visible(node.children).map { |child| render_node(child, base_path: base_path) })
       when :table
-        header, *rows = node.children.flat_map(&:children).map { |row| row.children.map { |cell| cell.text.strip } }
-        width = [@width / header.length, 160].max
-        columns = header.map.with_index { |label, index| {key: :"column#{index}", label: label, width: width, sortable: false, resizable: false} }
-        Zaniah::UI::Table.new(rows.map { |row| row.each_with_index.to_h { |cell, index| [:"column#{index}", cell] } }, columns: columns,
-          height: rows.length * 32 + 40, selection: :none)
+        table(node)
       when :hr
         Zaniah::UI::Divider.new
       when :p
-        images = paragraph_images(node, base_path) or return text_view(node)
+        images = paragraph_images(node, base_path) or return text_view(node.runs)
         Zaniah::Div.new.flex_col.gap(8).children(images)
       else
-        text_view(node)
+        text_view(node.runs)
       end
     rescue StandardError => error
       Zaniah::UI::EmptyState.new("Preview error", message: error.message)
     end
 
-    def text_view(node, size: :md)
+    def table(node)
+      colors = @theme.colors
+      rows = node.children.flat_map { |section| section.children.map { |row| [row, section.type == :thead] } }
+      Zaniah::Div.new.flex_col.border(1).border_color(colors.border).children(rows.each_with_index.map do |(row, header), index|
+        line = Zaniah::Div.new.flex_row.border_color(colors.border)
+        line.style(border_widths: Zaniah::Edges.new(0, 0, 1, 0)) if index < rows.length - 1
+        line.bg(colors.surface) if header
+        line.children(row.children.zip(node.attributes.fetch("alignment")).map do |cell, alignment|
+          Zaniah::Div.new.flex_1.flex_row.p([6, 8]).style(justify_content: {center: :center, right: :end}.fetch(alignment, :start))
+            .child(text_view(trim(cell.runs)))
+        end)
+      end)
+    end
+
+    def trim(runs)
+      first, *rest = runs
+      *rest, last = [[first[0].lstrip, first[1]], *rest] if first
+      last ? [*rest, [last[0].rstrip, last[1]]] : []
+    end
+
+    def content_width = @width - @margin * 2
+
+    def text_view(runs, size: @theme.typography.size_md)
       # Before 0.7, Zaniah's rich text could not wrap a run or change its font.
-      if node.runs.all? { |_, style| style.empty? } || !Zaniah::UI::RichText.const_defined?(:STYLE_KEYS)
-        return Zaniah::UI::Label.new(node.text.to_s, size: size, wrap: :word)
+      if runs.all? { |_, style| style.empty? } || !Zaniah::UI::RichText.const_defined?(:STYLE_KEYS)
+        return Zaniah::Text.new(runs.map(&:first).join, size: size, color: @theme.colors.text, wrap: :word)
       end
-      size = @theme.typography.public_send(:"size_#{size}")
-      Zaniah::UI::RichText.new(node.runs.map { |text, style| {text: text, **run_style(style)} }, selectable: false).style(font_size: size)
+      Zaniah::UI::RichText.new(runs.map { |text, style| {text: text, **run_style(style)} }, selectable: false).style(font_size: size)
     end
 
     def run_style(style)
@@ -401,7 +574,7 @@ module Heze
       @images[node] ||= Zaniah::Image.new(path).then do |image|
         next image unless image.respond_to?(:texture)
         width, height = image.texture.width, image.texture.height
-        scale = [@width.to_f / width, 1].min
+        scale = [content_width.to_f / width, 1, *(@image_height.to_f / height if @image_height)].min
         image.style(width: width * scale, height: height * scale)
       end
     end
@@ -409,8 +582,8 @@ module Heze
     def syntax_color(token)
       shortname = token.respond_to?(:shortname) ? token.shortname.to_s : ""
       case shortname
-      when /\A[kc]/ then @theme.colors.text_muted
-      when /\An/ then @theme.colors.accent
+      when /\Ac/ then @theme.colors.text_muted
+      when /\Ak/ then @theme.colors.info
       when /\A(?:s|dl)/ then @theme.colors.success
       when /\Am/ then @theme.colors.warning
       else @theme.colors.text
@@ -459,10 +632,10 @@ module Heze
     BACKENDS = %i[auto headless tui mac linux windows].freeze
 
     def self.run(argv, out: $stdout, err: $stderr)
-      options = {export: nil, width: 900, height: 1000, theme: :dark, backend: :auto}
+      options = {export: nil, backend: :auto}
       OptionParser.new do |opts|
         opts.banner = "Usage: heze PATH [options]"
-        opts.on("--export PATH") { |v| options[:export] = v }
+        opts.on("--export PATH", "Write a PNG, or a PDF if the name ends in .pdf") { |v| options[:export] = v }
         opts.on("--width N", Integer) { |v| options[:width] = v }
         opts.on("--height N", Integer) { |v| options[:height] = v }
         opts.on("--full", "Export the whole document instead of one viewport") { options[:full] = true }
@@ -475,6 +648,7 @@ module Heze
         opts.on("--no-watch") { options[:no_watch] = true }
         opts.on("--watch") { options[:watch] = true }
       end.parse!(argv)
+      options = (pdf?(options) ? {width: 595, height: 842, theme: :light} : {width: 900, height: 1000, theme: :dark}).merge(options)
       path = argv.first or raise Error, "expected a Markdown file, SVG file, or directory"
       files = Directory.markdown(path) if File.directory?(path)
       raise Error, "no Markdown files in #{path}" if files&.empty?
@@ -511,8 +685,12 @@ module Heze
       Renderer.new(theme: Theme.resolve(options[:theme]), width: options[:width], height: options[:height])
     end
 
+    def self.pdf?(options) = File.extname(options[:export].to_s).downcase == ".pdf"
+
     def self.export(document, target, options)
-      File.binwrite(options[:export], renderer(options).render(document, base_path: File.dirname(File.expand_path(target)), full: options[:full]))
+      base_path = File.dirname(File.expand_path(target))
+      data = pdf?(options) ? renderer(options).render_pdf(document, base_path: base_path) : renderer(options).render(document, base_path: base_path, full: options[:full])
+      File.binwrite(options[:export], data)
     end
 
     def self.watch(target, options, out:, err:)
@@ -531,6 +709,6 @@ module Heze
     rescue Interrupt
       out.puts "heze: stopped"
     end
-    private_class_method :renderer, :export, :watch
+    private_class_method :renderer, :pdf?, :export, :watch
   end
 end

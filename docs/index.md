@@ -5,7 +5,7 @@ description: Install Heze, preview your first Markdown document, and save a PNG.
 permalink: /docs/
 ---
 
-Heze previews Markdown documents and static SVG files through a native window or terminal backend. It also exports PNGs without opening a window.
+Heze previews Markdown documents and static SVG files through a native window or terminal backend. It also exports PNGs and PDFs without opening a window.
 
 ## Install Heze
 
@@ -48,7 +48,7 @@ puts "Hello from Heze"
 > Save the file to refresh the preview.
 ````
 
-![Heze showing Markdown headings, a list, highlighted Ruby code, and a quote](media/overview.png)
+![Heze showing Markdown headings, a list, highlighted Ruby code, a table, and a quote](media/overview.png)
 
 The screenshot shows the current renderer. Heze preserves the heading markers and list text, highlights fenced code, and frames quotes. Read [previewing documents](preview.md) for its Markdown limitations and directory browser.
 
@@ -60,7 +60,7 @@ Export the document at a chosen size:
 heze notes.md --width 1200 --height 800 --export notes.png
 ```
 
-This creates `notes.png` in the current directory and exits. The image captures one viewport; add `--full` to include a whole longer document. See [PNG export](export.md) for themes, repeated exports, and the Ruby API.
+This creates `notes.png` in the current directory and exits. The image captures one viewport; add `--full` to include a whole longer document. A name that ends in `.pdf` saves the whole document as pages. See [PNG and PDF export](export.md) for themes, repeated exports, and the Ruby API.
 
 ## If a window does not appear
 
@@ -70,4 +70,4 @@ If a native backend cannot open, Heze reports `native preview unavailable` and f
 
 For `file not found`, check the path and quote filenames containing spaces. A directory must contain at least one lowercase `.md` file. For encoding errors, save the document as UTF-8; UTF-8 BOMs are accepted, and Menkar can decode other text encodings, including Windows-31J.
 
-Continue with [previewing documents](preview.md), [PNG export](export.md), or [SVG files](svg.md).
+Continue with [previewing documents](preview.md), [PNG and PDF export](export.md), or [SVG files](svg.md).

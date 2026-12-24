@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Export PDF pages with searchable text and bookmarks: `heze notes.md --export notes.pdf`, or `Renderer#render_pdf`.
+- Give documents a margin, size headings clearly without their `#` markers, and drop the gaps for blank lines.
+- Draw what a quote contains, such as lists and code, beside a bar.
+- Wrap and style the text in table cells, and follow the alignment of the columns.
+- Join the source lines of a paragraph, keep `<br>` and trailing-space line breaks, and keep the lines of `<pre>`.
+- Leave out YAML front matter.
+- Color keywords instead of names in code blocks, which is easier to read.
+- Require Zaniah 0.10 or newer.
+
 ## 0.1.1 - 2026-12-24
 
 - Export a whole document with `--full` or `render(document, full: true)`.
