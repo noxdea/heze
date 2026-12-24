@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-24
 
 - Export a whole document with `--full` or `render(document, full: true)`.
 - Style bold, italic, code, strikethrough, and link text in Markdown, and show the address of an autolink once.

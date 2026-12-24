@@ -28,7 +28,7 @@ exclude:
   - Gemfile.lock
   - Rakefile
   - heze.gemspec
-  - heze-0.1.0.gem
+  - heze-0.1.1.gem
   - README.md
   - CHANGELOG.md
   - LICENSE.txt
