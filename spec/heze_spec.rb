@@ -98,7 +98,53 @@ RSpec.describe Heze do
 
   it "draws what a quote contains" do
     runs = drawn("> one\n>\n> - two\n>\n> ```\n> three\n> ```\n")
-    expect(runs.map(&:first)).to eq(["one", "• two", "code", "three"])
+    expect(runs.map(&:first)).to eq(["one", "•", "two", "code", "three"])
+  end
+
+  it "draws lists with the blocks they contain and aligned lines" do
+    runs = drawn("9. one\n\n   ```\n   code1\n   ```\n10. #{"word " * 40}\n    - inner\n\n- [x] done\n- [ ] open\n")
+    x = runs.to_h { |text, left, *| [text.strip, left] }
+    expect(runs.map { |run| run[0].strip }).to include("9.", "one", "code1", "10.", "•", "inner", "done", "open")
+    expect(runs.map(&:first)).to all(satisfy { |text| !text.match?(/\[[x ]\]/) })
+    lines = runs.select { |text, *| text.start_with?("word") }
+    expect(lines.length).to be > 1
+    expect(lines.map { |run| run[1] }.uniq).to eq([x.fetch("one")])
+    expect(x.fetch("inner")).to be > x.fetch("one")
+    expect(x.fetch("done")).to eq(x.fetch("open"))
+  end
+
+  it "draws only the visible items of a long list" do
+    renderer = Heze::Renderer.new(width: 400, height: 400)
+    recorder = renderer.send(:vector, Heze::Markdown.parse("- item\n" * 2_000), 400, 400)
+    expect(recorder.commands.grep(Zaniah::Vector::GlyphRun).length).to be_between(20, 100)
+  end
+
+  it "shows alerts with their title in their own color" do
+    title, text = drawn("> [!WARNING]\n> Be careful.\n")
+    expect([title[0], text[0]]).to eq(["Warning", "Be careful."])
+    expect(title.last).to eq(Zaniah::Color.parse(Zaniah::Theme.dark.colors.warning))
+    expect(Heze::Markdown.parse("> [!OTHER]\n> a\n").children.first.text).to eq("│ [!OTHER] a")
+  end
+
+  it "numbers footnotes in reading order and puts them at the end" do
+    document = Heze::Markdown.parse("a[^b] c[^a] d[^b]\n\n[^a]: first\n[^b]: second[^c]\n[^c]: *third*\n[^d]: unused\n")
+    texts = document.children.map(&:text).reject(&:empty?)
+    expect(texts).to eq(["a[1] c[3] d[1]", "---", "1. second[2]\n2. third\n3. first"])
+  end
+
+  it "links plain addresses without their punctuation" do
+    links = ->(source) { Heze::Markdown.parse(source).children.first.runs.filter_map { |text, style| [text, style[:link]] if style[:link] } }
+    expect(links.call("See https://a.example/b_(c)?d=1, (www.example.com). http://例え")).to eq([["https://a.example/b_(c)?d=1", "https://a.example/b_(c)?d=1"], ["www.example.com", "http://www.example.com"]])
+    expect(links.call("https://a.example。次の文")).to eq([["https://a.example", "https://a.example"]])
+    expect(links.call("`https://a.example` [https://b.example](https://c.example) https://d.example/a--b")).to eq([["https://b.example", "https://c.example"]])
+  end
+
+  it "reads Markdown inside HTML wrappers" do
+    text = ->(source) { Heze::Markdown.parse(source).children.map(&:text).reject { |line| line.strip.empty? } }
+    expect(text.call("<details>\n<summary>More</summary>\n\n- **a**\n\n</details>\n\nb\n")).to eq(["More", "• a", "b"])
+    expect(text.call("<div align=\"center\">\n\n# Title\n\n</div>\n")).to eq(["# Title"])
+    expect(text.call("```\n<details>\n\n</details>\n```\n")).to eq(["<details>\n\n</details>\n"])
+    expect(text.call("<div>\n    <b>x</b> y\n</div>\n").map(&:strip)).to eq(["x y"])
   end
 
   it "draws local images and keeps the text of images it cannot open" do
@@ -202,7 +248,7 @@ RSpec.describe Heze do
     expect(paragraph.text).to eq("a b c d e f (g) https://h.example")
     expect(paragraph.runs.reject { |text, _| text == " " }).to eq([
       ["a ", {}], ["b ", {bold: true}], ["c", {bold: true, italic: true}], ["d", {code: true}],
-      ["e", {strikethrough: true}], ["f", {link: true}], [" (g)", {note: true}], ["https://h.example", {link: true}]
+      ["e", {strikethrough: true}], ["f", {link: "g"}], [" (g)", {note: true}], ["https://h.example", {link: "https://h.example"}]
     ])
     list = Heze::Markdown.parse("- **a**\n  - `b`\n").children.first
     expect(list.runs.select { |_, style| style.any? }).to eq([["a", {bold: true}], ["b", {code: true}]])
@@ -250,6 +296,20 @@ RSpec.describe Heze do
     expect(text.map(&:last)).to all(satisfy { |line| !line.start_with?("Part") })
   end
 
+  it "makes the links of a PDF page clickable" do
+    placed = []
+    allow_any_instance_of(Okab::Page).to receive(:link).and_wrap_original do |original, bounds, **options|
+      placed << [bounds, options[:uri]]
+      original.call(bounds, **options)
+    end
+    source = "[one](https://a.example) ~~x~~ [local](b.md) <me@example.com>\n\n#{"text\n\n" * 30}[#{"far " * 40}](https://b.example)\n"
+    Heze::Renderer.new(theme: Zaniah::Theme.light, width: 300, height: 400).render_pdf(Heze::Markdown.parse(source))
+    expect(placed.map(&:last).uniq).to eq(["https://a.example", "mailto:me@example.com", "https://b.example"])
+    expect(placed.length).to be > 3
+    expect(placed.first.first[1]).to be_between(340, 380)
+    expect(placed.map(&:first)).to all(satisfy { |x, y, width, height| x >= 12 && y >= 8 && x + width <= 288 && y + height <= 392 })
+  end
+
   it "exports PDF files by name, with the page size and theme of a print" do
     dir = Dir.mktmpdir("heze-pdf")
     File.write(File.join(dir, "doc.md"), "# Title\n")
@@ -268,8 +328,8 @@ RSpec.describe Heze do
   it "joins source lines and keeps real line breaks" do
     text = ->(source) { Heze::Markdown.parse(source).children.first.text }
     expect(text.call("one\ntwo  \nthree `a\nb`")).to eq("one two\nthree a b")
-    expect(text.call("<p>\n  <a href=\"x\">A</a> ·\n  <a href=\"y\">B</a>\n</p>")).to eq("A · B ")
-    expect(text.call("<pre>\na\n  b\n</pre>")).to eq("a\n  b")
+    expect(text.call("<p>\n  <a href=\"x\">A</a> ·\n  <a href=\"y\">B</a>\n</p>")).to eq("A (x) · B (y)")
+    expect(text.call("<pre>\na\n  b\n</pre>")).to eq("a\n  b\n")
   end
 
   it "tolerates a deleted watched file" do

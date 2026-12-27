@@ -9,6 +9,13 @@
 - Join the source lines of a paragraph, keep `<br>` and trailing-space line breaks, and keep the lines of `<pre>`.
 - Leave out YAML front matter.
 - Color keywords instead of names in code blocks, which is easier to read.
+- Draw lists with aligned lines, checkboxes for tasks, and the code, tables, and images inside their items. A long list draws only
+  the items in view.
+- Show footnotes at the end of the document; their text was missing.
+- Show alerts such as `> [!NOTE]` with a title and a color.
+- Link plain addresses such as `https://example.com`.
+- Read Markdown inside `<details>` and other HTML wrappers.
+- Make links in PDF pages clickable.
 - Require Zaniah 0.10 or newer.
 
 ## 0.1.1 - 2026-12-24

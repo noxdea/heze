@@ -18,7 +18,8 @@ require_relative "heze/version"
 
 module Heze
   class Error < StandardError; end
-  # runs splits the text into [text, style] pairs, whose styles are bold, italic, code, strikethrough, link, and note.
+  # runs splits the text into [text, style] pairs, whose styles are bold, italic, code, strikethrough, note, and link,
+  # which is the address.
   Node = Data.define(:type, :text, :children, :attributes, :runs) do
     def initialize(text:, runs: [[text.to_s, {}]], **) = super
   end
@@ -59,15 +60,80 @@ module Heze
     # Metadata for site generators, not part of the document.
     FRONT_MATTER = /\A---[ \t]*\r?\n(?=[\w-]+[ \t]*:)(?:(?!---|\.\.\.).*\n)*(?:---|\.\.\.)[ \t]*(?:\r?\n|\z)/
     TYPOGRAPHY = {laquo_space: "« ", raquo_space: " »"}.freeze
+    ALERT = /\A\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|\z)/i
+    # Ends before other scripts, whose sentences go on without a space.
+    URL = %r{(?<![[:alnum:]/])(?:https?://|www\.)[!-;=-~]+}
+
+    # Reads Markdown inside HTML as GitHub does. A tag before an empty line only wraps the blocks
+    # that follow, and so does <details>.
+    class Parser < Kramdown::Parser::GFM
+      TAGS = /(?:details|div|section|article|main|center|figure|header|footer|aside)/i
+      WRAPPER = %r{^ {0,3}(?:</#{TAGS}>[ \t]*(?=\n|\z)|<#{TAGS}(?:\s[^<>]*)?>[ \t]*\n(?=[ \t]*\n)|<details(?:\s[^<>]*)?>\s*(?=<summary))}i
+
+      def initialize(source, options)
+        super
+        @block_parsers.unshift(:wrapper)
+      end
+
+      def parse_wrapper = @src.pos += @src.matched_size
+      define_parser(:wrapper, WRAPPER)
+    end
+    private_constant :Parser
+
     module_function
 
     def parse(text)
       text = text.to_s.delete_prefix("\uFEFF").sub(FRONT_MATTER, "")
-      document = Kramdown::Document.new(text, input: "GFM", hard_wrap: false)
-      Node.new(type: :document, text: nil, children: document.root.children.map { |node| map(node) }, attributes: {})
+      root, = Parser.parse(text, Kramdown::Options.merge(input: "GFM", hard_wrap: false, html_to_native: true))
+      footnotes = complete(root, {}.compare_by_identity)
+      root.children.push(element(:hr), element(:ol, footnotes.values)) if footnotes.any?
+      Node.new(type: :document, text: nil, children: root.children.map { |node| map(node) }, attributes: {})
     rescue StandardError => error
       raise Error, "markdown parse failed: #{error.message}"
     end
+
+    # Adds what GitHub shows and Kramdown leaves to its HTML converter: alert titles, links for
+    # plain addresses, and footnotes, which it collects as list items in the order of their numbers.
+    def complete(node, footnotes)
+      alert(node) if node.type == :blockquote
+      node.children = node.children.each_with_index.flat_map { |child, index| child.type == :text ? autolink(child, node.children[index + 1]) : [child] } unless node.type == :a
+      node.children.each do |child|
+        if child.type == :footnote
+          unless footnotes.key?(child.value)
+            child.value.options[:number] = footnotes.length + 1
+            complete(footnotes[child.value] = element(:li, child.value.children), footnotes)
+          end
+          child.options[:number] = child.value.options[:number]
+        else
+          complete(child, footnotes)
+        end
+      end
+      footnotes
+    end
+
+    def alert(node)
+      text = node.children.first&.children&.first
+      return unless text&.type == :text && (match = text.value.match(ALERT))
+      text.value = match.post_match
+      node.attr["alert"] = match[1].downcase
+      node.children.unshift(element(:p, [element(:strong, [element(:text, [], match[1].capitalize)])]))
+    end
+
+    def autolink(node, following)
+      parts, rest = [], node.value.to_s
+      while (match = rest.match(URL))
+        # Typography such as "--" splits the text, and half an address would lead elsewhere.
+        break if match.post_match.empty? && following && !%i[br smart_quote].include?(following.type)
+        url = match[0].sub(/[?!.,:;*_~'"]+\z/, "")
+        url = url.chop while url.end_with?(")") && url.count(")") > url.count("(")
+        parts << element(:text, [], match.pre_match) << element(:a, [element(:text, [], url)])
+        parts.last.attr["href"] = url.start_with?("www.") ? "http://#{url}" : url
+        rest = match[0].delete_prefix(url) + match.post_match
+      end
+      parts.empty? ? [node] : [*parts, element(:text, [], rest)]
+    end
+
+    def element(type, children = [], value = nil) = Kramdown::Element.new(type, value).tap { |element| element.children = children }
 
     def map(node)
       children = node.children.map { |child| map(child) }
@@ -75,6 +141,7 @@ module Heze
       attributes["language"] = node.options[:lang] if node.type == :codeblock && node.options[:lang]
       attributes["level"] = node.options[:level] if node.type == :header
       attributes["alignment"] = node.options[:alignment] if node.type == :table
+      attributes["start"] = [node.options[:first_list_marker].to_i, 1].max if node.type == :ol
       runs = runs(node, children)
       Node.new(type: node.type, text: runs.map(&:first).join, children: children, attributes: attributes, runs: runs)
     end
@@ -88,18 +155,18 @@ module Heze
       when :em then styled(node, children, italic: true)
       when :text then plain(unwrap(node.value))
       when :codespan then [[unwrap(node.value), {code: true}]]
-      when :codeblock then [[node.value.to_s, {code: true}]]
+      when :codeblock then [[node.options[:fenced] ? node.value.to_s : node.value.to_s.delete_prefix("\n"), {code: true}]]
       when :a then link(node, children)
       when :img then plain(image_text(node))
       when :header then plain("#{"#" * node.options.fetch(:level, 1)} ") + flow(node, children)
       when :ul then join(children.map { |item| prefix("• ", item.runs) })
       when :ol
-        first = node.options[:first_list_marker].to_i
-        join(children.map.with_index(first.zero? ? 1 : first) { |item, number| prefix("#{number}. ", item.runs) })
+        first = [node.options[:first_list_marker].to_i, 1].max
+        join(children.map.with_index(first) { |item, number| prefix("#{number}. ", item.runs) })
       when :blockquote then prefix("│ ", flow(node, children), "│ ")
       when :table then join(children.flat_map(&:children).map { |row| join(row.children.map(&:runs), " | ") })
       when :hr then plain("---")
-      when :footnote then plain("[^#{node.options[:name]}]")
+      when :footnote then [["[#{node.options[:number]}]", {note: true}]]
       when :br then plain("\n")
       when :blank, :comment, :xml_comment, :xml_pi then []
       when :html_element then html_runs(node, children)
@@ -147,10 +214,11 @@ module Heze
       end
     end
 
-    # An autolink already shows where it leads.
+    # An autolink already shows where it leads, and an address inside the page says nothing.
     def link(node, children)
-      label, href = styled(node, children, link: true), node.attr["href"].to_s
-      label.map(&:first).join == href.delete_prefix("mailto:") ? label : label + [[" (#{href})", {note: true}]]
+      label, href = styled(node, children, link: node.attr["href"].to_s), node.attr["href"].to_s
+      text = label.map(&:first).join
+      href.start_with?("#") || [href, href.sub(%r{\A(?:mailto:|http://)}, "")].include?(text) ? label : label + [[" (#{href})", {note: true}]]
     end
 
     def image_text(node) = "[image: #{node.attr["alt"] || node.attr["src"]}]"
@@ -175,7 +243,7 @@ module Heze
       lines.pop if lines.last.empty?
       join(lines.map.with_index { |line, index| [[index.zero? ? marker : continuation, {}], *line] })
     end
-    private_class_method :runs, :html_runs, :flow, :block?, :unwrap, :raw_text, :tidy, :link, :image_text, :plain, :styled, :join, :chomp, :prefix
+    private_class_method :complete, :alert, :autolink, :element, :runs, :html_runs, :flow, :block?, :unwrap, :raw_text, :tidy, :link, :image_text, :plain, :styled, :join, :chomp, :prefix
   end
 
   module Highlight
@@ -236,6 +304,9 @@ module Heze
     IMAGE_CACHE_LIMIT = 32
     PIXEL_LIMIT = 32_000_000
     MARGIN = 32
+    ITEM_GAP = 4
+    BLOCKS = %i[p header codeblock blockquote table hr ul ol dl html_element].freeze
+    ALERT_COLORS = {"note" => :info, "tip" => :success, "important" => :accent, "warning" => :warning, "caution" => :danger}.freeze
     HEADING_SCALES = [2.0, 1.6, 1.3, 1.15, 1.0, 1.0].freeze
 
     def initialize(theme: Zaniah::Theme.dark, width: 900, height: 1000)
@@ -261,7 +332,7 @@ module Heze
     def render_pdf(document, base_path: nil)
       require "okab"
       require "okab/zaniah_vector"
-      svg, @bookmark_level = document.is_a?(Zaniah::SVG), -1
+      svg, @bookmark_level, @links = document.is_a?(Zaniah::SVG), -1, {}.compare_by_identity
       @images.clear
       @image_height = page_capacity - 14 # the padding of a row
       title = document.children.find { |node| node.type == :header } unless svg
@@ -272,7 +343,7 @@ module Heze
       raise Error, "cannot write PDF: #{error.message}"
     ensure
       @images.clear
-      @image_height = nil
+      @image_height = @links = nil
     end
 
     def show(document, backend: :auto, title: "Heze", watcher: nil, loader: nil, files: nil, selected_path: nil)
@@ -346,7 +417,9 @@ module Heze
         ending, count = page_end(rest.children, list, within, recording)
         page = pdf.page(width: @width, height: @height)
         page.rect(0, 0, @width, @height).fill(Zaniah::Color.parse(@theme.colors.background).to_a.first(3))
-        Okab::ZaniahVector.draw(page, page_part(recording, list.scroll_y, within, ending))
+        part = page_part(recording, list.scroll_y, within, ending)
+        Okab::ZaniahVector.draw(page, part)
+        links(page, part)
         bookmark(pdf, page, rest.children.first(count).drop(within.positive? ? 1 : 0))
         break if count == rest.children.length
 
@@ -472,11 +545,24 @@ module Heze
     end
 
     def row_padding(nodes, index, edge)
-      [index.zero? ? edge : (nodes[index].type == :header ? 18 : 7), index == nodes.length - 1 ? edge : 7]
+      top = nodes[index].attributes["continued"] ? ITEM_GAP / 2 : (nodes[index].type == :header ? 18 : 7)
+      bottom = nodes[index + 1]&.attributes&.fetch("continued", nil) ? ITEM_GAP / 2 : 7
+      [index.zero? ? edge : top, index == nodes.length - 1 ? edge : bottom]
     end
 
     # Blank lines and comments have no text and would only add gaps.
-    def rows(document) = visible(document.children).first(50_000)
+    def rows(document) = visible(document.children).flat_map { |node| items(node) }.first(50_000)
+
+    # Each item of a list is a row, so that a long list draws only what is in view.
+    def items(node)
+      return [node] unless %i[ul ol].include?(node.type) && node.children.length > 1
+      start = node.attributes["start"]
+      node.children.map.with_index do |item, index|
+        place = {"continued" => index.positive?}
+        place.update("start" => start + index, "last" => start + node.children.length - 1) if start
+        node.with(children: [item], text: item.text, runs: item.runs, attributes: node.attributes.merge(place))
+      end
+    end
     def visible(nodes) = nodes.reject { |node| node.text.strip.empty? }
 
     def render_node(node, base_path: nil)
@@ -490,9 +576,17 @@ module Heze
         Zaniah::UI::Card.new(Zaniah::UI::Label.new(node.attributes["language"] || "code", tone: :muted, size: :xs),
           Zaniah::UI::RichText.new(runs, selectable: false))
       when :blockquote
+        color = @theme.colors.public_send(ALERT_COLORS.fetch(node.attributes["alert"], :accent))
+        title, *rest = visible(node.children)
+        first = node.attributes["alert"] ? Zaniah::Text.new(title.text, size: @theme.typography.size_md, color: color) : render_node(title, base_path: base_path)
         Zaniah::Div.new.flex_col.gap(10).p([2, 0, 2, 14])
-          .style(border_widths: Zaniah::Edges.new(0, 0, 0, 3), border_color: @theme.colors.accent)
-          .children(visible(node.children).map { |child| render_node(child, base_path: base_path) })
+          .style(border_widths: Zaniah::Edges.new(0, 0, 0, 3), border_color: color)
+          .child(first).children(rest.map { |child| render_node(child, base_path: base_path) })
+      when :ul, :ol
+        list(node, base_path)
+      when :html_element
+        return text_view(node.runs) if node.children.none? { |child| BLOCKS.include?(child.type) }
+        Zaniah::Div.new.flex_col.gap(10).children(visible(node.children).map { |child| render_node(child, base_path: base_path) })
       when :table
         table(node)
       when :hr
@@ -505,6 +599,33 @@ module Heze
       end
     rescue StandardError => error
       Zaniah::UI::EmptyState.new("Preview error", message: error.message)
+    end
+
+    def list(node, base_path)
+      size, start = @theme.typography.size_md, node.attributes["start"]
+      width = start ? size * (1 + 0.6 * (node.attributes["last"] || start + node.children.length - 1).to_s.length) : size * 1.2
+      Zaniah::Div.new.flex_col.gap(ITEM_GAP).children(node.children.each_with_index.map do |item, index|
+        done, first, *rest = task(visible(item.children))
+        body = Zaniah::Div.new.flex_1.flex_col.gap(ITEM_GAP).children([*first, *rest].map { |child| render_node(child, base_path: base_path) })
+        marker = Zaniah::Div.new.w(width).style(flex_shrink: 0)
+          .child(done.nil? ? Zaniah::Text.new(start ? "#{start + index}." : "•", size: size, color: @theme.colors.text) : checkbox(done, size))
+        Zaniah::Div.new.flex_row.child(marker).child(body)
+      end)
+    end
+
+    # Whether the item is a finished or an open task, nil for other items, and its contents without the box.
+    def task(nodes)
+      first, *rest = nodes
+      box = first&.runs&.first&.first
+      return [nil, *nodes] unless ["[x] ", "[ ] "].include?(box)
+      [box == "[x] ", first.with(runs: first.runs.drop(1), children: first.children.drop(1)), *rest]
+    end
+
+    def checkbox(done, size)
+      side = (size * 0.8).round
+      box = Zaniah::Div.new.w(side).h(side).border(1).border_color(done ? @theme.colors.accent : @theme.colors.text_muted).rounded(2)
+      box.bg(@theme.colors.accent) if done
+      Zaniah::Div.new.p([(size * 0.3).round, 0, 0, 0]).child(box)
     end
 
     def table(node)
@@ -545,9 +666,27 @@ module Heze
       result[:color] = colors.info if style[:link] || ((style[:bold] || style[:italic]) && font.equal?(@font))
       result[:color] = colors.warning if style[:code]
       result[:color] = colors.text_muted if style[:note] || style[:strikethrough]
-      result[:underline] = :single if style[:link]
+      result.update(underline: :single, underline_color: link_color(style[:link], result[:color])) if style[:link]
       result[:strikethrough] = true if style[:strikethrough]
       result.slice(*Zaniah::UI::RichText::STYLE_KEYS)
+    end
+
+    # Each link has a color object of its own, which tells its lines in a recording from others.
+    def link_color(href, color)
+      return color unless @links
+      Zaniah::Color.new(*color.to_a).tap { |copy| @links[copy] = href }
+    end
+
+    # Areas of the page that open an address. Links inside the document and to local files stay text.
+    def links(page, part)
+      part.commands.grep(Zaniah::Vector::Underline).each do |line|
+        href = @links[line.color]
+        next unless href&.match?(/\A(?:https?:|mailto:)/i)
+        point = line.transform.apply(Zaniah::Point.new(line.x, line.y))
+        page.link([point.x, @height - point.y - 4, line.width, @theme.typography.size_md + 4], uri: href) if line.clip.contains?(point)
+      rescue ArgumentError
+        next # not an address that a PDF accepts
+      end
     end
 
     # An installed bold or italic face of the same family, or else the font of plain text.

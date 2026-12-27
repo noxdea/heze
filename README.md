@@ -33,9 +33,9 @@ It keeps the parsed document tree independent from the renderer, then uses
 
 ## Features
 
-- **GitHub Flavored Markdown** — headings, lists, quotes, tables, fenced code, links, and images.
+- **GitHub Flavored Markdown** — headings, lists, tables, fenced code, task lists, footnotes, alerts, links, and local images.
 - **Validated SVG input** — features that Zaniah cannot draw, such as filters and text, fail before rendering.
-- **PDF pages** — export a document with searchable text and bookmarks for its headings.
+- **PDF pages** — export a document with searchable text, clickable links, and bookmarks for its headings.
 - **Deterministic PNGs** — export the same document at an explicit width and height.
 - **Native preview** — automatic macOS, Linux, and Windows backends with a textual fallback.
 - **Live reload** — watch a document while editing, or browse a directory of Markdown files.
