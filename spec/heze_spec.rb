@@ -180,6 +180,17 @@ RSpec.describe Heze do
     end
   end
 
+  it "links places in the document from its PDF text" do
+    source = "[one](#use-it) [two](#use-it-1) [three](#%E6%97%A5%E6%9C%AC-api) [four](#none) [five](#) [six](#own) [seven](#item)\n\n" \
+      "# Use *it*!\n\n#{"text\n\n" * 30}## Use it\n\n## 日本 [API](https://example.com)\n\n#{"text\n\n" * 30}## Other\n{: #own}\n\n- <a name=\"item\"></a>last\n"
+    pdf = Heze::Renderer.new(theme: Zaniah::Theme.light, width: 500, height: 400).render_pdf(Heze::Markdown.parse(source))
+    pages = pdf.scan(%r{^(\d+) 0 obj\s*<< /Type /Page /}).flatten
+    links = pdf.scan(%r{/Subtype /Link[^\n]*/Dest \[(\d+) 0 R}).flatten.map { |id| pages.index(id) }
+    outline = pdf.scan(%r{/Title [^\n]*?/Dest \[(\d+) 0 R}).flatten.map { |id| pages.index(id) }
+    expect(links).to eq([*outline, pages.length - 1])
+    expect(links.uniq.length).to be > 1
+  end
+
   it "reports unusable arguments without a backtrace" do
     dir = Dir.mktmpdir("heze-cli")
     path = File.join(dir, "doc.md")

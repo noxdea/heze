@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "optparse"
+require "uri"
 require "kramdown"
 require "kramdown-parser-gfm"
 require "zaniah"
@@ -407,6 +408,7 @@ module Heze
     # goes on where it was cut, and within is how much of it is already drawn.
     def pages(pdf, document, base_path)
       nodes, first, within, height = rows(document), 0, 0, 0
+      @anchors, @jumps = {}, []
       raise Error, "a PDF page needs a height of #{@margin * 2 + 72} or more" if page_capacity < 72
       loop do
         rest, list = document.with(children: nodes.drop(first)), nil
@@ -421,7 +423,7 @@ module Heze
         Okab::ZaniahVector.draw(page, part)
         links(page, part)
         bookmark(pdf, page, rest.children.first(count).drop(within.positive? ? 1 : 0))
-        break if count == rest.children.length
+        break @jumps.each { |from, area, id| from.link(area, page: @anchors[id]) if @anchors[id] } if count == rest.children.length
 
         cut = ending - list.heights.prefix(count)
         pad = count.zero? ? 0 : row_padding(rest.children, count, 0).first
@@ -479,10 +481,17 @@ module Heze
 
     def bookmark(pdf, page, nodes)
       nodes.each do |node|
+        anchors(node, page)
         next unless node.type == :header
         @bookmark_level = [node.attributes.fetch("level", 1).to_i - 1, @bookmark_level + 1].min
         pdf.outline(heading(node), page: page, level: @bookmark_level)
       end
+    end
+
+    # Headings have an id as on GitHub, and HTML elements may have one or a name.
+    def anchors(node, page)
+      node.attributes.values_at("id", "name").compact.each { |id| @anchors[id] ||= page }
+      node.children.each { |child| anchors(child, page) }
     end
 
     # The first run of a heading is its marker.
@@ -676,13 +685,16 @@ module Heze
       Zaniah::Color.new(*color.to_a).tap { |copy| @links[copy] = href }
     end
 
-    # Areas of the page that open an address. Links inside the document and to local files stay text.
+    # Areas of the page that open an address or go to a place in the document. Links to local files stay text.
     def links(page, part)
       part.commands.grep(Zaniah::Vector::Underline).each do |line|
         href = @links[line.color]
-        next unless href&.match?(/\A(?:https?:|mailto:)/i)
+        next unless href&.match?(/\A(?:https?:|mailto:|#.)/i)
         point = line.transform.apply(Zaniah::Point.new(line.x, line.y))
-        page.link([point.x, @height - point.y - 4, line.width, @theme.typography.size_md + 4], uri: href) if line.clip.contains?(point)
+        next unless line.clip.contains?(point)
+        area = [point.x, @height - point.y - 4, line.width, @theme.typography.size_md + 4]
+        next page.link(area, uri: href) unless href.start_with?("#")
+        @jumps << [page, area, URI.decode_uri_component(href.delete_prefix("#"))]
       rescue ArgumentError
         next # not an address that a PDF accepts
       end
