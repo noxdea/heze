@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Draw local SVG files, images inside links, and images in HTML such as `<p align="center"><img src="logo.svg" width="200"></p>`, with the width of the tag. They were shown as text.
+- Draw the images of a paragraph that can be read when others cannot, and show a broken image as its text instead of an error.
+
 ## 0.1.2 - 2026-12-28
 
 - Export PDF pages with searchable text and bookmarks: `heze notes.md --export notes.pdf`, or `Renderer#render_pdf`.

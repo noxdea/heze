@@ -35,7 +35,7 @@ Heze uses Zaniah's static SVG renderer rather than a browser. The supported subs
 - Paths, rectangles, circles, ellipses, lines, polylines, and polygons.
 - Groups, transforms, fills, strokes, opacity, and a root `viewBox`.
 - Local definitions and `use` references such as `href="#shape"`, plus clipping paths.
-- With Zaniah 0.9 or later, `<linearGradient>` and `<radialGradient>` paints, `<mask>`, and dashed strokes.
+- `<linearGradient>` and `<radialGradient>` paints, `<mask>`, and dashed strokes.
 
 Use numeric or pixel geometry and simple presentation attributes. Stylesheets and browser-specific behavior are outside this workflow.
 

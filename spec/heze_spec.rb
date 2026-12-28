@@ -157,6 +157,29 @@ RSpec.describe Heze do
     FileUtils.remove_entry(dir) if dir
   end
 
+  it "draws SVG, linked, and sized images, and keeps the text of the others" do
+    Dir.mktmpdir do |dir|
+      square = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#f00"/>%s</svg>'
+      File.write(File.join(dir, "a.svg"), format(square, ""))
+      File.write(File.join(dir, "text.svg"), format(square, "<text>x</text>"))
+      File.write(File.join(dir, "broken.png"), "text")
+      red = lambda do |source|
+        png = Heze::Renderer.new(width: 340, height: 200).render(Heze::Markdown.parse(source), base_path: dir)
+        Zaniah::PNG.decode(png).last.unpack("N*").count(0xff0000ff)
+      end
+      expect(red.call("![a](a.svg)")).to eq(200)
+      expect(red.call("[![a](a.svg)](https://example.com)\n![a](a.svg)")).to eq(400)
+      expect(red.call("<p align=\"center\">\n  <a href=\"a.svg\"><img src=\"a.svg\" width=\"40\"></a>\n</p>")).to eq(800)
+      expect(red.call("<div>\n<img src=\"a.svg\" width=\"10px\">\n</div>")).to eq(50)
+      expect(red.call("![a](a.svg) ![t](text.svg) ![b](broken.png) ![m](missing.png)")).to eq(200)
+      ["![t](text.svg)", "![b](broken.png)", "See ![a](a.svg)", "[![b](broken.png) ![a](missing.svg)](a.svg)"].each { |source| expect(red.call(source)).to eq(0), source }
+      expect(preview("![t](text.svg)", base_path: dir).text).to eq("[image: t]")
+
+      pdf = Heze::Renderer.new(width: 340, height: 200).render_pdf(Heze::Markdown.parse("[![a](a.svg)](https://example.com)"), base_path: dir)
+      expect(pdf).to include("/URI (https://example.com)")
+    end
+  end
+
   it "reports unusable arguments without a backtrace" do
     dir = Dir.mktmpdir("heze-cli")
     path = File.join(dir, "doc.md")

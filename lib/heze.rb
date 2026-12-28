@@ -585,15 +585,14 @@ module Heze
       when :ul, :ol
         list(node, base_path)
       when :html_element
-        return text_view(node.runs) if node.children.none? { |child| BLOCKS.include?(child.type) }
+        return images(node, base_path) || text_view(node.runs) if node.children.none? { |child| BLOCKS.include?(child.type) }
         Zaniah::Div.new.flex_col.gap(10).children(visible(node.children).map { |child| render_node(child, base_path: base_path) })
       when :table
         table(node)
       when :hr
         Zaniah::UI::Divider.new
       when :p
-        images = paragraph_images(node, base_path) or return text_view(node.runs)
-        Zaniah::Div.new.flex_col.gap(8).children(images)
+        images(node, base_path) || text_view(node.runs)
       else
         text_view(node.runs)
       end
@@ -699,23 +698,50 @@ module Heze
       end
     end
 
+    def images(node, base_path)
+      drawn = paragraph_images(node, base_path)
+      Zaniah::Div.new.flex_col.gap(8).children(drawn) if drawn
+    end
+
+    # The images of a paragraph without other text, alone or as links. Those that cannot be drawn stay text.
     def paragraph_images(node, base_path)
-      images = node.children.reject { |child| child.text.to_s.strip.empty? }
-      return if images.empty? || images.any? { |child| child.type != :img }
-      paths = images.map { |image| File.expand_path(image.attributes["src"].to_s, base_path || Dir.pwd) }
-      return unless paths.all? { |path| File.file?(path) }
-      images.zip(paths).map { |image, path| cached_image(image, path) }
+      parts = shown(node)
+      return if parts.empty? || !parts.all? { |part| part.type == :img || (part.type == :a && shown(part).any? && shown(part).all? { |child| child.type == :img }) }
+      drawn = parts.flat_map do |part|
+        images = (part.type == :img ? [part] : shown(part)).map { |image| cached_image(image, base_path) || image }
+        next [text_view(part.runs)] if images.none?(Zaniah::Element)
+        images.map { |image| image.is_a?(Node) ? text_view(image.runs) : image }.push(*address(part))
+      end
+      drawn if drawn.any? { |element| element.is_a?(Zaniah::Image) || element.is_a?(Zaniah::SVG) }
+    end
+
+    def shown(node) = node.children.reject { |child| child.text.to_s.strip.empty? }
+
+    # Where a linked image leads, unless that is the image itself.
+    def address(link)
+      href = link.attributes["href"].to_s
+      text_view([[href, {link: href}]]) unless href.empty? || href.start_with?("#") || shown(link).any? { |image| image.attributes["src"] == href }
     end
 
     # The native preview rebuilds visible rows every frame, and decoding is slow.
-    def cached_image(node, path)
+    def cached_image(node, base_path)
+      return @images[node] if @images.key?(node)
       @images.clear if @images.length >= IMAGE_CACHE_LIMIT
-      @images[node] ||= Zaniah::Image.new(path).then do |image|
-        next image unless image.respond_to?(:texture)
-        width, height = image.texture.width, image.texture.height
-        scale = [content_width.to_f / width, 1, *(@image_height.to_f / height if @image_height)].min
-        image.style(width: width * scale, height: height * scale)
-      end
+      @images[node] = open_image(node, File.expand_path(node.attributes["src"].to_s, base_path || Dir.pwd))
+    end
+
+    # Nil for a file that is missing, broken, or uses a feature that Zaniah does not draw.
+    def open_image(node, path)
+      return unless File.file?(path)
+      image = File.extname(path).downcase == ".svg" ? SVG.parse(path) : Zaniah::Image.new(path)
+      return image unless image.respond_to?(:texture)
+      width, height = (image.is_a?(Zaniah::SVG) ? image : image.texture).then { |source| [source.width, source.height] }
+      wanted, percent = node.attributes["width"].to_s.match(/\A\s*(\d+(?:\.\d+)?)\s*(?:px|(%))?\s*\z/)&.captures
+      wanted = percent ? content_width * wanted.to_f / 100 : wanted.to_f
+      scale = [content_width.to_f / width, wanted.positive? ? wanted / width : 1, *(@image_height.to_f / height if @image_height)].min
+      image.style(width: width * scale, height: height * scale)
+    rescue StandardError
+      nil
     end
 
     def syntax_color(token)
