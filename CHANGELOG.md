@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-28
 
 - Export PDF pages with searchable text and bookmarks: `heze notes.md --export notes.pdf`, or `Renderer#render_pdf`.
 - Give documents a margin, size headings clearly without their `#` markers, and drop the gaps for blank lines.
