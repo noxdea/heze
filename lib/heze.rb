@@ -62,6 +62,8 @@ module Heze
     FRONT_MATTER = /\A---[ \t]*\r?\n(?=[\w-]+[ \t]*:)(?:(?!---|\.\.\.).*\n)*(?:---|\.\.\.)[ \t]*(?:\r?\n|\z)/
     TYPOGRAPHY = {laquo_space: "« ", raquo_space: " »"}.freeze
     ALERT = /\A\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|\z)/i
+    # Kramdown gives every tag that it does not know a line of its own.
+    INLINE_TAGS = (Kramdown::Parser::Html::Constants::HTML_SPAN_ELEMENTS.to_a + %w[bdi font picture s source strike wbr]).freeze
     # Ends before other scripts, whose sentences go on without a space.
     URL = %r{(?<![[:alnum:]/])(?:https?://|www\.)[!-;=-~]+}
 
@@ -197,7 +199,7 @@ module Heze
 
     # Kramdown calls links and the like blocks when they start a line of an HTML block.
     def block?(node)
-      node.block? && !(node.type == :html_element && Kramdown::Parser::Html::Constants::HTML_SPAN_ELEMENTS.include?(node.value))
+      node.block? && !(node.type == :html_element && INLINE_TAGS.include?(node.value))
     end
 
     # A line break in the source is a space.
@@ -356,27 +358,35 @@ module Heze
       current = document
       error = nil
       current_path = selected_path
-      scroll_view = nil
+      view = scroll_view = nil
       load_document = lambda do |path|
         loader.parameters.empty? ? loader.call : loader.call(path)
       end if loader
       window.draw do
-        offset = scroll_view&.scroll_state&.offset
-        view, next_scroll_view = element(current, files: files, selected_path: current_path,
+        # The same view until something changes: a new one estimates the heights of its rows again, which moves the text.
+        next view if view
+
+        previous = scroll_view
+        view, scroll_view = element(current, files: files, selected_path: current_path,
           base_path: current_path && File.dirname(current_path), on_select: lambda do |path|
           begin
             current = load_document.call(path)
             current_path = path
             watcher &&= Watcher.new(path)
             error = nil
+            scroll_view = nil
           rescue StandardError => load_error
             error = load_error
           end
+          view = nil
           window.request_frame
         end)
-        next_scroll_view.scroll_state.offset = offset if offset && next_scroll_view
-        scroll_view = next_scroll_view
-        error ? view.child(Zaniah::Text.new("heze: #{error.message}", size: 16, color: @theme.colors.danger)) : view
+        if previous && scroll_view
+          [previous.count, scroll_view.count].min.times { |index| scroll_view.update_height(index, previous.heights[index]) }
+          scroll_view.scroll_state.offset = previous.scroll_state.offset
+        end
+        view = view.child(Zaniah::Text.new("heze: #{error.message}", size: 16, color: @theme.colors.danger)) if error
+        view
       end
       window.on_tick do
         next unless watcher&.poll
@@ -390,6 +400,7 @@ module Heze
             error = load_error
           end
         end
+        view = nil
         window.request_frame
       end
       window.run
@@ -700,13 +711,14 @@ module Heze
       end
     end
 
-    # An installed bold or italic face of the same family, or else the font of plain text.
+    # An installed bold or italic face of the same family, or else the font of plain text. Without a face,
+    # the database returns the one for plain text or another family.
     def font_for(style)
       return @font unless style[:bold] || style[:italic]
       @faces ||= {}
       @faces[[style[:bold], style[:italic]]] ||= begin
         face = @font_db.find(family: @font.family, weight: style[:bold] ? 700 : 400, style: style[:italic] ? :italic : :normal)
-        face.family == @font.family ? face : @font
+        face.family == @font.family && !face.equal?(@font_db.find(family: @font.family)) ? face : @font
       end
     end
 
@@ -787,7 +799,7 @@ module Heze
         return changed
       end
       if @error
-        @error = nil
+        @error, @last, @event_at = nil, File.mtime(@path), Process.clock_gettime(Process::CLOCK_MONOTONIC)
         return true
       end
       events = @watch ? @watch.poll(timeout: 0) : []

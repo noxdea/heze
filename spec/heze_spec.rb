@@ -421,4 +421,420 @@ RSpec.describe Heze do
   it "strips a UTF-8 BOM before parsing Markdown" do
     expect(Heze::Markdown.parse("\uFEFF# title\n").children.first.text).to eq("# title")
   end
+
+  it "maps each kind of HTML and Markdown to a style" do
+    runs = ->(source) { Heze::Markdown.parse(source).children.first.runs }
+    { "b" => { bold: true }, "strong" => { bold: true }, "i" => { italic: true }, "em" => { italic: true }, "s" => { strikethrough: true },
+      "del" => { strikethrough: true }, "kbd" => { code: true }, "samp" => { code: true }, "span" => {}, "strike" => { strikethrough: true }, "font" => {} }.each do |tag, style|
+      expect(runs.call("a <#{tag}>x</#{tag}>")).to eq([["a ", {}], ["x", style]]), tag
+    end
+    expect(Heze::Markdown.parse("<p>a <s>x</s> <picture><source><img alt=\"y\"></picture> z</p>").children.first.text).to eq("a x [image: y] z")
+    expect(runs.call("a[^1]\n\n[^1]: b")).to eq([["a", {}], ["[1]", { note: true }]])
+    expect(runs.call("<pre>\n<b>a</b>\n  <i>b</i>\n</pre>")).to eq([["a\n  b\n", { code: true }]])
+    expect(runs.call("    a\n")).to eq([["a\n", { code: true }]])
+    expect(runs.call("### a")).to eq([["### ", {}], ["a", {}]])
+    expect(runs.call("0. a\n1. b")).to eq([["1. ", {}], ["a", {}], ["\n", {}], ["2. ", {}], ["b", {}]])
+  end
+
+  it "keeps what a node says besides its text" do
+    attributes = ->(source) { Heze::Markdown.parse(source).children.first.attributes }
+    expect(attributes.call("```ruby\nx\n```")).to include("language" => "ruby")
+    expect(attributes.call("```\nx\n```")).not_to have_key("language")
+    expect(attributes.call("4. a")).to include("start" => 4)
+    expect(attributes.call("0. a")).to include("start" => 1)
+    expect(attributes.call("- a")).not_to have_key("start")
+    expect(attributes.call("|a|b|\n|:-:|--:|\n|c|d|")).to include("alignment" => %i[center right])
+    expect(attributes.call("### a")).to include("level" => 3)
+  end
+
+  it "ends an address where the reader would" do
+    links = ->(source) { Heze::Markdown.parse(source).children.first.runs.filter_map { |text, style| text if style[:link] } }
+    { "https://a.example/b_(c)" => ["https://a.example/b_(c)"], "(https://a.example/b)" => ["https://a.example/b"], "https://a.example/(b))." => ["https://a.example/(b)"],
+      "https://a.example text *b*" => ["https://a.example"], "https://a.example\"b\"" => ["https://a.example"], "https://a.example  \nb" => ["https://a.example"],
+      "x https://a.example/a*b*" => [], "*b* https://a.example" => ["https://a.example"] }.each { |source, expected| expect(links.call(source)).to eq(expected), source }
+  end
+
+  it "reads UTF-8 files without Menkar, and Chinese files as Chinese" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "doc.md")
+      chinese = "这是一个中文文档，用来说明如何使用这个程序。请先阅读说明，然后再开始安装。\n" * 3
+      File.binwrite(path, chinese.encode(Encoding::GBK))
+      expect(Heze::Source.read(path)).to eq(chinese)
+      File.binwrite(path, "\x00\x01\x02\xFF".b * 20)
+      expect { Heze::Source.read(path) }.to raise_error(Heze::Error, "binary input: #{path}")
+
+      hide_const("Menkar")
+      File.binwrite(path, "\uFEFF日本\n")
+      expect(Heze::Source.read(path)).to eq("日本\n")
+      File.binwrite(path, "\xFF\xFEa".b)
+      expect { Heze::Source.read(path) }.to raise_error(Heze::Error, "invalid UTF-8 input: #{path}")
+      expect { Heze::Source.read("#{path}x") }.to raise_error(Heze::Error, "file not found: #{path}x")
+    end
+  end
+
+  it "finds themes by object, file, and name" do
+    expect(Heze::Theme.resolve(Zaniah::Theme.light)).to eq(Zaniah::Theme.light)
+    expect { Heze::Theme.resolve("missing") }.to raise_error(Heze::Error, "unknown theme: missing")
+    builtin = Heze::Theme.resolve(:light)
+    hide_const("Auva")
+    expect(Heze::Theme.resolve(:light)).to eq(Zaniah::Theme.light)
+    stub_const("Auva", Module.new { def self.load(path) = [:file, path]; def self.builtin(name) = [:name, name] })
+    expect([Heze::Theme.resolve(__FILE__), Heze::Theme.resolve(:light)]).to eq([[:file, __FILE__], %i[name light]])
+    expect(builtin).to respond_to(:colors)
+  end
+
+  # The colors of the runs by the names that the theme gives them.
+  def colors(source)
+    names = %i[text info success warning danger accent text_muted].to_h { |name| [Zaniah::Color.parse(Zaniah::Theme.dark.colors.public_send(name)), name] }
+    drawn(source).to_h { |text, *, color| [text.strip, names.fetch(color)] }.except("")
+  end
+
+  it "draws each style and each kind of code token in its color" do
+    allow(Zaniah::TextSystem::FontDB).to receive(:new).and_wrap_original { |original, **| original.call(paths: []) }
+    expect(colors("a **b** *i* ***e*** `c` [l](x) ~~s~~ n[^1]\n\n[^1]: f")).to include(
+      "a" => :text, "b" => :info, "i" => :info, "e" => :info, "c" => :warning, "l" => :info, "(x)" => :text_muted, "s" => :text_muted, "[1]" => :text_muted
+    )
+    expect(colors("```ruby\ndef a = \"x\" + 1 # c\n```")).to eq("ruby" => :text_muted, "def" => :info, "a =" => :text, "\"x\"" => :success, "+" => :text, "1" => :warning, "# c" => :text_muted)
+    expect(colors("```unknown\ndef a\n```")).to eq("unknown" => :text_muted, "def a" => :text)
+    expect(colors("> [!CAUTION]\n> a")).to eq("Caution" => :danger, "a" => :text)
+    expect(Heze::Highlight.tokens(Heze::Markdown.parse("a").children.first)).to eq([])
+  end
+
+  it "draws bold and italic text with installed faces of the same family" do
+    plain, bold, italic = Array.new(3) { Zaniah::TextSystem::FontDB.new(paths: []).find }
+    allow(Zaniah::TextSystem::FontDB).to receive(:new).and_wrap_original do |original, **options|
+      original.call(paths: []).tap do |db|
+        allow(db).to receive(:find) { |weight: 400, style: :normal, **| style == :italic ? italic : { 400 => plain, 700 => bold }.fetch(weight) } unless options.key?(:paths)
+      end
+    end
+    recording = Heze::Renderer.new(width: 400, height: 100).send(:vector, Heze::Markdown.parse("a **b** *i* `c`"), 400, 100)
+    fonts = recording.commands.grep(Zaniah::Vector::GlyphRun).to_h { |run| [run.text.strip, run.font] }
+    expect([fonts["b"], fonts["i"]]).to match([be(bold), be(italic)])
+    expect([plain, bold, italic]).not_to include(be(fonts["a"]), be(fonts["c"]))
+    expect(colors("a **b** *i*")).to eq("a" => :text, "b" => :text, "i" => :text)
+  end
+
+  def commands(source, type)
+    Heze::Renderer.new(width: 400, height: 400).send(:vector, Heze::Markdown.parse(source), 400, 400).commands.grep(type)
+  end
+
+  it "draws boxes, bars, and lines around the text" do
+    color = ->(name) { Zaniah::Color.parse(Zaniah::Theme.dark.colors.public_send(name)) }
+    done, open = commands("- [x] a\n- [ ] b\n", Zaniah::Vector::Quad).select { |quad| quad.radii.first.positive? }
+    expect([done.fill, done.border.last]).to eq([color.call(:accent)] * 2)
+    expect([open.fill.a, open.border.last]).to eq([0.0, color.call(:text_muted)])
+    expect(done.bounds.width).to eq(done.bounds.height).and be_between(8, 14)
+
+    rows = commands("|a|b|\n|-|-|\n|c|d|\n|e|f|\n", Zaniah::Vector::Quad).select { |quad| quad.border.last == color.call(:border) }.drop(1)
+    expect(rows.map { |quad| quad.border.first }).to eq([[0, 0, 1, 0], [0, 0, 1, 0], [0, 0, 0, 0]])
+    expect(rows.map { |quad| quad.fill == color.call(:surface) }).to eq([true, false, false])
+
+    { "> a" => :accent, "> [!TIP]\n> a" => :success }.each do |source, name|
+      bar = commands(source, Zaniah::Vector::Quad).find { |quad| quad.border.first.last.positive? }
+      expect([bar.border.first.first(3), bar.border.last]).to eq([[0, 0, 0], color.call(name)])
+    end
+    text, struck, link = drawn("a ~~s~~ [l](x)").map { |run| run[1] }.values_at(0, 1, 3)
+    lines = commands("a ~~s~~ [l](x)", Zaniah::Vector::Underline)
+    expect(lines.map(&:x)).to eq([struck, link])
+    expect(lines.first.y).to be < lines.last.y
+    expect(text).to be < struck
+  end
+
+  it "numbers the items of a list and puts their texts in line" do
+    runs = drawn("8. a\n9. b\n10. c\n11. d\n")
+    expect(runs.map(&:first)).to eq(["8.", "a", "9.", "b", "10.", "c", "11.", "d"])
+    markers, texts = runs.partition { |run| run[0].end_with?(".") }.map { |part| part.map { |run| run[1] }.uniq }
+    expect([markers.length, texts.length]).to eq([1, 1])
+    expect(drawn("100. a").last[1]).to be > drawn("1. a").last[1]
+    gaps = drawn("- a\n- b\n\nc\n\nd").reject { |run| run[0] == "•" }.map { |run| run[2] }.each_cons(2).map { |upper, lower| lower - upper }
+    expect(gaps[0]).to be < gaps[1]
+    expect(gaps[1]).to be_within(0.1).of(gaps[2])
+    expect(drawn("a\n\n## b").last[2] - drawn("a\n\nb").last[2]).to be > 10
+  end
+
+  # Runs the preview in a window without a screen. The block takes the place of its event loop.
+  def show(document, **options, &steps)
+    opened = nil
+    allow_any_instance_of(Zaniah::App).to receive(:open_window).and_wrap_original do |original, **window_options|
+      opened ||= window_options
+      original.call(**window_options, backend: :headless).tap { |window| window.define_singleton_method(:run) { steps.call(window) } }
+    end
+    Heze::Renderer.new(width: 500, height: 200).show(document, **options)
+    opened
+  end
+
+  def pixels(window)
+    window.tick
+    window.device.pixels.dup
+  end
+
+  it "opens the preview with the backend of the platform" do
+    { "arm64-darwin25" => :mac, "x64-mingw-ucrt" => :windows, "x86_64-linux" => :linux }.each do |platform, backend|
+      renderer = Heze::Renderer.new(width: 500, height: 200)
+      allow(Heze::Renderer).to receive(:new).and_return(renderer)
+      stub_const("RUBY_PLATFORM", platform)
+      opened = show(Heze::Markdown.parse("a"), title: "Doc") { |window| expect(window).not_to be_closed }
+      expect(opened).to eq(backend: backend, width: 500, height: 200, title: "Doc")
+    end
+    expect(show(Heze::Markdown.parse("a"), backend: :tui) {}).to include(backend: :tui, title: "Heze")
+  end
+
+  it "shows a changed document at the same place, and why it cannot be read" do
+    long = (1..60).map { |number| "text #{number}\n\n" }.join
+    source = "# One\n\n#{long}"
+    watcher = Struct.new(:news, :error) { def poll = news.tap { self.news = false } }.new(false)
+    result = -> { Heze::Markdown.parse(source) }
+    show(result.call, watcher: watcher, loader: -> { result.call }) do |window|
+      top = pixels(window)
+      expect(top).to eq(Zaniah::PNG.decode(Heze::Renderer.new(width: 500, height: 200).render(result.call)).last)
+      window.input(Zaniah::Input::ScrollWheel.new(position: Zaniah::Point.new(100, 100), delta: Zaniah::Point.new(0, 200), phase: nil, modifiers: []))
+      begin window.tick end while window.animation_active?
+      window.request_frame
+      scrolled = pixels(window)
+      expect(scrolled).not_to eq(top)
+      window.request_frame
+      expect(pixels(window)).to eq(scrolled)
+
+      source = "# Two\n\n#{long}"
+      expect(pixels(window)).to eq(scrolled)
+      watcher.news = true
+      expect(pixels(window)).to eq(scrolled)
+      source = "# Two\n\n#{long.gsub("text", "more")}"
+      watcher.news = true
+      changed = pixels(window)
+      expect(changed).not_to eq(scrolled)
+
+      result = -> { raise Heze::Error, "broken" }
+      watcher.news = true
+      failed = pixels(window)
+      expect(failed).not_to eq(changed)
+      watcher.news, watcher.error = true, Heze::Error.new("file not found")
+      missing = pixels(window)
+      expect([failed, changed]).not_to include(missing)
+      result = -> { Heze::Markdown.parse(source) }
+      watcher.news, watcher.error = true, nil
+      expect(pixels(window)).to eq(changed)
+    end
+  end
+
+  it "lists the files of a directory and shows the one that is clicked" do
+    Dir.mktmpdir do |dir|
+      paths = %w[a.md b.md c.md].map { |name| File.join(dir, name) }
+      paths.first(2).each { |path| File.write(path, "# In #{File.basename(path)}\n\n![dot](dot.png)\n") }
+      File.binwrite(File.join(dir, "dot.png"), Zaniah::PNG.encode(20, 20, "\xff\x00\x00\xff".b * 400))
+      first, second = paths.first(2).map do |path|
+        image = nil
+        show(Heze.load(path), files: paths, selected_path: path) { |window| image = pixels(window) }
+        image
+      end
+      expect(first).not_to eq(second)
+      expect(first.unpack("N*").count(0xff0000ff)).to be >= 380
+
+      watcher = Heze::Watcher.new(paths[0])
+      show(Heze.load(paths[0]), files: paths, selected_path: paths[0], loader: Heze.method(:load), watcher: watcher) do |window|
+        expect(pixels(window)).to eq(first)
+        buttons = window.accessibility_tree.root.children.flat_map(&:children)
+        expect(buttons.map(&:label)).to eq(%w[a.md b.md c.md])
+        click = lambda do |index|
+          area = buttons[index].bounds
+          point = Zaniah::Point.new(area.x + 5, area.y + 5)
+          window.input(Zaniah::Input::MouseDown.new(position: point, button: :left, modifiers: [], click_count: 1))
+          window.input(Zaniah::Input::MouseUp.new(position: point, button: :left, modifiers: []))
+          window.input(Zaniah::Input::MouseMove.new(position: Zaniah::Point.new(450, 190), modifiers: []))
+        end
+        click.call(1)
+        expect(pixels(window)).to eq(second)
+        click.call(2)
+        expect(pixels(window)).not_to eq(second)
+        click.call(1)
+        expect(pixels(window)).to eq(second)
+      end
+    end
+  end
+
+  it "gives a PDF the title and the bookmarks of its headings" do
+    bookmarks = lambda do |source|
+      found = []
+      title = nil
+      allow(Okab::Document).to receive(:new).and_wrap_original { |original, **options| title = options[:title]; original.call(**options) }
+      allow_any_instance_of(Okab::Document).to receive(:outline).and_wrap_original do |original, text, **options|
+        found << [text, options[:level]]
+        original.call(text, **options)
+      end
+      Heze::Renderer.new(width: 300, height: 300).render_pdf(Heze::Markdown.parse(source))
+      [title, found]
+    end
+    require "okab"
+    source = "text\n\n## Two *a* `b`\n\n#### Four\n\n### Three\n\n# One\n\n## Last\n\n#{"text\n\n" * 30}# End\n"
+    expect(bookmarks.call(source)).to eq(["Two a b", [["Two a b", 0], ["Four", 1], ["Three", 2], ["One", 0], ["Last", 1], ["End", 0]]])
+    expect(bookmarks.call("text")).to eq([nil, []])
+  end
+
+  it "keeps the parts of a PDF page inside its margins on a page of the theme's color" do
+    require "okab"
+    require "okab/zaniah_vector"
+    parts = []
+    allow(Okab::ZaniahVector).to receive(:draw).and_wrap_original { |original, page, part| parts << part; original.call(page, part) }
+    fills = {}.compare_by_identity
+    allow_any_instance_of(Okab::Page).to receive(:rect).and_wrap_original do |original, *area|
+      page = original.call(*area)
+      allow(page).to receive(:fill).and_wrap_original { |fill, color| fills[page] ||= [area, color]; fill.call(color) }
+      page
+    end
+    source = "# Title\n\n```ruby\n#{"puts 1\n" * 40}```\n\n> quote\n\n|a|\n|-|\n|b|\n\n# Last\n"
+    Heze::Renderer.new(theme: Zaniah::Theme.light, width: 300, height: 200).render_pdf(Heze::Markdown.parse(source))
+    paper = Zaniah::Color.parse(Zaniah::Theme.light.colors.background).to_a.first(3)
+    expect(fills.values).to eq([[[0, 0, 300, 200], paper]] * parts.length)
+    expect(parts.map { |part| [part.width, part.height] }.uniq).to eq([[300, 200]])
+    clips = parts.flat_map(&:commands).map(&:clip)
+    expect(clips).to all(satisfy { |clip| clip.x >= 0 && clip.y >= 12 && clip.x + clip.width <= 300 && clip.y + clip.height <= 188 })
+    expect(parts.flat_map(&:commands).grep(Zaniah::Vector::Shadow)).to be_empty
+  end
+
+  it "needs room for three lines on a PDF page" do
+    document = Heze::Markdown.parse("a")
+    expect(Heze::Renderer.new(width: 400, height: 104).render_pdf(document)).to start_with("%PDF")
+    expect { Heze::Renderer.new(width: 400, height: 103).render_pdf(document) }.to raise_error(Heze::Error, "a PDF page needs a height of 104 or more")
+    expect(Heze::Renderer.new(width: 2000, height: 136).render_pdf(document)).to start_with("%PDF")
+    expect { Heze::Renderer.new(width: 2000, height: 135).render_pdf(document) }.to raise_error(Heze::Error, "a PDF page needs a height of 136 or more")
+  end
+
+  it "fits a tall image on one PDF page and reads images again for each document" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "tall.png")
+      File.binwrite(path, Zaniah::PNG.encode(10, 400, "\xff\x00\x00\xff".b * 4000))
+      document = Heze::Markdown.parse("![tall](tall.png)")
+      renderer = Heze::Renderer.new(width: 300, height: 200)
+      pages = -> { renderer.render_pdf(document, base_path: dir).scan(%r{/Type /Page\b}).length }
+      image = renderer.render(document, base_path: dir, full: true)
+      expect(pages.call).to eq(1)
+      expect(renderer.render(document, base_path: dir, full: true)).to eq(image)
+      File.unlink(path)
+      expect(renderer.render_pdf(document, base_path: dir)).to eq(renderer.render_pdf(Heze::Markdown.parse("![tall](tall.png)"), base_path: dir))
+    end
+  end
+
+  it "notices each change of a watched file once" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "doc.md")
+      File.write(path, "a")
+      event = Struct.new(:path)
+      watch = Struct.new(:events) { def poll(timeout:) = timeout.zero? ? events.tap { self.events = [] } : raise("blocked") }.new([])
+      allow(Zaniah::Platform).to receive(:watch).with(dir, latency: 0.5).and_return(watch)
+      now = 100.0
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { now }
+      watcher = Heze::Watcher.new(path, latency: 0.5)
+      expect([watcher.poll, watcher.error]).to eq([false, nil])
+
+      watch.events = [event.new(File.join(dir, "other.md"))]
+      expect(watcher.poll).to be(false)
+      watch.events = [event.new(File.join(dir, "other.md")), event.new(File.join(dir, ".", "doc.md"))]
+      expect([watcher.poll, watcher.poll]).to eq([true, false])
+
+      File.utime(Time.at(1000), Time.at(1000), path)
+      now += 0.4
+      expect(watcher.poll).to be(false)
+      now += 0.1
+      expect([watcher.poll, watcher.poll]).to eq([true, false])
+
+      File.unlink(path)
+      expect([watcher.poll, watcher.error.message, watcher.poll]).to eq([true, "file not found: #{path}", false])
+      File.write(path, "b")
+      now += 1
+      expect([watcher.poll, watcher.error]).to eq([true, nil])
+      now += 1
+      expect(watcher.poll).to be(false)
+
+      allow(watch).to receive(:poll).and_raise(IOError, "closed")
+      expect([watcher.poll, watcher.error.message]).to eq([false, "closed"])
+    end
+  end
+
+  it "notices changes where the system cannot watch files" do
+    allow(Zaniah::Platform).to receive(:watch).and_raise(IOError)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "doc.md")
+      File.write(path, "a")
+      watcher = Heze::Watcher.new(path, latency: 0)
+      expect(watcher.poll).to be(false)
+      File.utime(Time.at(1000), Time.at(1000), path)
+      expect([watcher.poll, watcher.error, watcher.poll]).to eq([true, nil, false])
+      missing = Heze::Watcher.new(File.join(dir, "missing.md"))
+      expect([missing.poll, missing.poll]).to eq([true, false])
+    end
+  end
+
+  # What the command prints to a terminal or a file, and its status.
+  def run_cli(*argv, tty: false)
+    out, err = StringIO.new, StringIO.new
+    out.define_singleton_method(:tty?) { tty }
+    [Heze::CLI.run(argv, out: out, err: err), out.string, err.string]
+  end
+
+  it "says what it read, and lists the files of a directory" do
+    Dir.mktmpdir do |dir|
+      expect(run_cli(dir)).to eq([1, "", "heze: no Markdown files in #{dir}\n"])
+      FileUtils.mkdir_p(File.join(dir, "sub"))
+      paths = %w[b.md c.md sub/a.md].map { |name| File.join(dir, name) }
+      paths.each { |path| File.write(path, "# #{path}\n") }
+      File.write(File.join(dir, "a.txt"), "a")
+      File.write(File.join(dir, "a.svg"), '<svg width="1" height="1"/>')
+      expect(run_cli(dir)).to eq([0, "heze: #{dir} (document)\n#{paths.map { |path| "  #{path}\n" }.join}", ""])
+      expect(run_cli(paths[0])).to eq([0, "heze: #{paths[0]} (document)\n", ""])
+      expect(run_cli(paths[0], "--backend", "headless", "--no-watch", tty: true)).to eq([0, "heze: #{paths[0]} (document)\n", ""])
+      expect(run_cli(File.join(dir, "a.svg"))).to eq([0, "heze: #{File.join(dir, "a.svg")} ()\n", ""])
+      expect(run_cli).to eq([1, "", "heze: expected a Markdown file, SVG file, or directory\n"])
+    end
+  end
+
+  it "opens the preview with the options of the command" do
+    Dir.mktmpdir do |dir|
+      paths = %w[a.md b.md].map { |name| File.join(dir, name) }
+      paths.each { |path| File.write(path, "# #{path}\n") }
+      made, shown = nil
+      allow(Heze::Renderer).to receive(:new).and_wrap_original { |original, **options| made = options; original.call(**options) }
+      allow_any_instance_of(Heze::Renderer).to receive(:show) { |_, document, **options| shown = [document.children.first.text, options] }
+
+      expect(run_cli(dir, tty: true)).to eq([0, "", ""])
+      expect(made).to eq(theme: Heze::Theme.resolve(:dark), width: 900, height: 1000)
+      expect(shown).to match(["# #{paths[0]}", hash_including(backend: :auto, title: "Heze — #{File.basename(dir)}", files: paths, selected_path: paths[0], watcher: an_instance_of(Heze::Watcher))])
+      expect(shown.last[:loader].call(paths[1]).children.first.text).to eq("# #{paths[1]}")
+
+      run_cli(paths[1], "--no-watch", "--backend", "tui", "--theme", "light", "--width", "300", "--height", "200", tty: true)
+      expect(made).to eq(theme: Heze::Theme.resolve(:light), width: 300, height: 200)
+      expect(shown.last).to include(backend: :tui, title: "Heze — b.md", watcher: nil, files: nil, selected_path: paths[1])
+
+      allow_any_instance_of(Heze::Renderer).to receive(:show).and_raise(IOError, "no display")
+      expect(run_cli(paths[1], "--no-watch", tty: true)).to eq([0, "heze: #{paths[1]} (document)\n", "heze: native preview unavailable: no display\n"])
+    end
+  end
+
+  it "exports with the options of the command" do
+    Dir.mktmpdir do |dir|
+      path, target = %w[doc.md doc.png].map { |name| File.join(dir, name) }
+      File.write(path, "# Title\n\n#{"text\n\n" * 20}")
+      document = Heze.load(path)
+      renderer = Heze::Renderer.new(theme: Heze::Theme.resolve(:light), width: 300, height: 100)
+      { [] => false, ["--full"] => true }.each do |options, full|
+        expect(run_cli(path, "--export", target, "--theme", "light", "--width", "300", "--height", "100", *options, tty: true)).to eq([0, "", ""])
+        expect(File.binread(target)).to eq(renderer.render(document, full: full))
+      end
+      expect(run_cli(path, "--export", File.join(dir, "missing", "a.png"))).to match([1, "", /\Aheze: No such file or directory/])
+    end
+  end
+
+  it "keeps watching after an error until it is interrupted" do
+    Dir.mktmpdir do |dir|
+      path, target = %w[doc.md doc.png].map { |name| File.join(dir, name) }
+      File.write(path, "# One\n")
+      steps = [-> { File.unlink(path) }, -> { File.write(path, "# Two\n") }, -> {}, -> { raise Interrupt }]
+      allow(Heze::CLI).to receive(:sleep) { steps.shift.call }
+      expect(run_cli(path, "--watch", "--export", target)).to eq([0, "heze: updated #{path}\nheze: stopped\n", "heze: file not found: #{path}\n"])
+      expect(File.binread(target)).to eq(Heze::Renderer.new.render(Heze.load(path)))
+
+      steps = [-> { File.utime(Time.at(1000), Time.at(1000), path) }, -> { raise Interrupt }]
+      expect(run_cli(path, "--backend", "headless", tty: true)).to eq([0, "heze: #{path} (document)\nheze: updated #{path}\nheze: stopped\n", ""])
+      expect(run_cli(path, "--backend", "headless", "--no-watch", tty: true).first).to eq(0)
+    end
+  end
 end

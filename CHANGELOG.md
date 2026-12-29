@@ -5,6 +5,10 @@
 - Make links to headings and other places in the document, as in a table of contents, work in PDFs.
 - Draw local SVG files, images inside links, and images in HTML such as `<p align="center"><img src="logo.svg" width="200"></p>`, with the width of the tag. They were shown as text.
 - Draw the images of a paragraph that can be read when others cannot, and show a broken image as its text instead of an error.
+- Color bold and italic text on computers without installed fonts too, where it looked like plain text.
+- Keep `<s>`, `<strike>`, `<picture>`, and other inline HTML in the line of its text.
+- Keep the place in the native preview: the text moved a little each time the window was drawn again or the file was reloaded.
+- Read a watched file that was deleted and made again once instead of twice.
 
 ## 0.1.2 - 2026-12-28
 
